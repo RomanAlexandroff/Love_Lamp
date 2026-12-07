@@ -1,0 +1,96 @@
+#ifndef FIRMWARE_H
+#define FIRMWARE_H
+
+#include <Arduino.h>
+
+typedef enum e_diagnostic_level
+{
+	diagnostic_info,
+	diagnostic_warning,
+	diagnostic_error
+} t_diagnostic_level;
+
+typedef enum e_lamp_mode
+{
+	lamp_mode_off,
+	lamp_mode_warm,
+	lamp_mode_cold,
+	lamp_mode_mixed
+} t_lamp_mode;
+
+typedef enum e_touch_event
+{
+	touch_event_none,
+	touch_event_short,
+	touch_event_long
+} t_touch_event;
+
+void diagnostics_log(
+	t_diagnostic_level level, const char *component, const char *format, ...);
+
+bool settings_begin(void);
+String settings_wifi_ssid(void);
+String settings_wifi_password(void);
+String settings_telegram_token(void);
+String settings_telegram_chat_id(void);
+uint32_t settings_last_telegram_update_id(void);
+void settings_set_last_telegram_update_id(uint32_t update_id);
+bool settings_telegram_updates_initialized(void);
+void settings_set_telegram_updates_initialized(bool initialized);
+uint8_t settings_wifi_association_failures(void);
+void settings_set_wifi_association_failures(uint8_t failures);
+bool settings_provisioning_eligible(void);
+void settings_set_provisioning_eligible(bool eligible);
+String settings_pending_reply(void);
+bool settings_append_pending_reply(const char *reply);
+void settings_clear_pending_reply(void);
+String settings_provisioning_password(void);
+bool settings_communication_active(void);
+uint64_t settings_communication_started_at_epoch(void);
+void settings_set_communication_cycle(bool active, uint64_t started_at_epoch);
+uint8_t settings_lamp_mode(void);
+void settings_set_lamp_mode(uint8_t mode);
+bool settings_save_network(const char *ssid,
+	const char *password,
+	const char *bot_token,
+	const char *chat_id);
+bool settings_has_wifi_credentials(void);
+bool settings_has_telegram_credentials(void);
+
+void battery_begin(void);
+int32_t battery_voltage_millivolts(void);
+bool battery_provisioning_power_available(void);
+
+bool lamp_begin(void);
+void lamp_set_mode(t_lamp_mode mode);
+t_lamp_mode lamp_get_mode(void);
+void lamp_set_communication_light(bool illuminated);
+
+void animation_begin(void);
+void animation_start(void);
+void animation_cancel(void);
+void animation_update(void);
+bool animation_is_active(void);
+bool animation_is_illuminated(void);
+
+bool touch_begin(void);
+t_touch_event touch_poll(void);
+
+bool wifi_begin(void);
+void wifi_update(void);
+bool wifi_is_connected(void);
+bool wifi_time_is_synchronized(void);
+
+bool telegram_begin(void);
+void telegram_update(bool network_ready);
+bool telegram_take_incoming_message(void);
+bool telegram_send_affectionate_message(void);
+
+void ota_begin(void);
+void ota_update(bool network_ready, bool application_busy);
+
+void firmware_health_validate(bool local_initialization_succeeded);
+bool application_begin(void);
+void application_loop(void);
+
+#endif

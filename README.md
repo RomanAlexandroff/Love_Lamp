@@ -1,2 +1,139 @@
-# Love_Lamp
-Upgrade for a rechargeable table lamp. The lamp can be triggered to run a light show from anywhere in the world to show your loved one that you're thinking about them. The lamp still can be used just like an ordinary lamp.
+# Love Lamp firmware
+
+Arduino firmware for the Seeed XIAO ESP32-S3 lamp. It combines two-channel
+lighting, touch gestures, a repeating incoming-message animation, Telegram,
+Wi-Fi setup, and GitHub-hosted OTA updates.
+
+## Project layout
+
+- [`src/`](src) contains all firmware source files; it intentionally has no
+  source subdirectories.
+- [`ota/manifest.json`](ota/manifest.json) is this repository's public OTA
+  manifest. Updates are disabled until a release asset has been published.
+- `src/src.ino` is the Arduino sketch entry point.
+
+Project-owned identifiers and source filenames use `snake_case`; Arduino and
+library API names retain their required spelling.
+Module functions use a procedural, C-style interface declared in
+[`src/firmware.h`](src/firmware.h). [`src/config.h`](src/config.h) keeps
+hardware and timing constants separate. There are no project-defined manager
+classes; the remaining objects are instances of Arduino/ESP32 library APIs.
+Ternary conditional operators are not used; use explicit `if`/`else` branches.
+Declare local variables at the start of each function, then assign values
+separately before use.
+Enclose every expression in a `return` statement in parentheses.
+
+## Build
+
+Use the Arduino ESP32 Core **3.3.12**, Arduino CLI, and the XIAO ESP32-S3 board
+definition. Install the sketch dependencies and compile:
+
+```sh
+arduino-cli core install esp32:esp32@3.3.12
+arduino-cli lib install ArduinoJson@7.4.3
+arduino-cli compile --profile default src
+```
+
+Select the board's **8 MB Default with SPIFFS** partition scheme when uploading.
+That scheme provides two 3.19 MiB OTA application slots and `otadata`; the
+ESP32-S3 Arduino Core 3.3.12 build configuration enables app rollback. Do not
+select a no-OTA partition scheme. The resulting firmware must fit in one app
+slot.
+
+The firmware uses the ESP32 Arduino Core's built-in TLS CA bundle for Telegram,
+the manifest, and release downloads. It does not use `setInsecure()`.
+After Wi-Fi association it synchronizes the clock with NTP before making
+certificate-validated HTTPS requests. Wi-Fi modem sleep is enabled; deep sleep
+is still withheld until wake-up and long-touch timing are measured.
+
+## Current hardware and configuration gates
+
+The code is a buildable baseline, not a claim that the lamp wiring has already
+been electrically validated. In [`src/config.h`](src/config.h), D0/D1/D4 are
+provisional GPIO choices for warm LED, cold LED, and touch respectively. Verify
+the LED PCB connections, MOSFET gate levels/current, the original touch IC
+isolation, and touch-sensor signal polarity before connecting the controller.
+The current touch threshold and 800 ms long-touch threshold also require
+measurement on the assembled lamp.
+
+Battery monitoring and provisioning are deliberately inhibited by default:
+the ADC pin, divider ratio, and provisioning battery threshold are unset. Add
+and measure the voltage-divider circuit before configuring those values. The
+XIAO ESP32-S3 has its own battery-charging circuitry; do not connect its charger
+in parallel with the lamp's existing charger. Choose and verify a single
+charging path before powering the assembled device.
+
+Deep sleep remains disabled until touch wake-up and held-touch classification
+have been verified on the assembled hardware. This avoids sacrificing the long
+touch response while its timing is still unproven.
+
+## First-time setup
+
+Provisioning eligibility is retained in NVS when there are no Wi-Fi
+credentials, or after three confirmed access-point association/authentication
+failures. A timeout after association (for example, IP configuration failure),
+Internet, DNS, and Telegram API failures do not count as association failures.
+The setup AP is only started when a configured battery ADC reading meets the
+configured threshold; with the checked-in defaults it cannot start. The portal
+accepts Wi-Fi credentials, a dedicated Telegram bot token, and the permitted
+chat ID. Its WPA2 password is generated on-device, persisted in NVS, and
+printed to the local serial log when the portal starts; record it during
+commissioning and keep the log private. Do not add real credentials to the
+repository.
+
+After provisioning, a Telegram `message` from the configured chat starts the
+light cycle. A short touch cancels it; a long touch cancels it and attempts to
+send a randomly selected affectionate reply. A short touch in normal operation
+cycles warm, cold, mixed, and off. Telegram polling is currently once per
+minute. Telegram requests and OTA downloads run on worker tasks, so network
+timeouts do not block touch sampling or animation timing in the Arduino loop.
+The active-cycle flag and synchronized start time are stored in NVS so the
+12-hour limit and current animation phase can be restored after a reboot. If
+the clock cannot be synchronized after a reboot, the cycle runs from the boot
+time until NTP becomes available; exact elapsed time across a fully powered-off
+interval cannot be known without an external clock source.
+
+## OTA and rollback
+
+OTA checks the repository manifest and requires an HTTPS URL, exact image size,
+SHA-256 match, and sufficient inactive-slot space before installation. The
+manifest currently has `enabled: false`; it must remain disabled until a
+firmware release asset has been published and its version, URL, byte size, and
+SHA-256 digest are filled in. Use a monotonically increasing `major.minor.patch`
+version in [`src/config.h`](src/config.h) and the manifest. The bootloader marks
+the new app pending verification; local configuration, touch, and LED startup
+must pass before the firmware calls `esp_ota_mark_app_valid_cancel_rollback()`.
+Wi-Fi and Telegram availability are intentionally not part of this health
+decision.
+The sketch overrides Arduino Core's weak `verifyRollbackLater()` hook so the
+core does not auto-confirm the image before these local checks run.
+
+Before delivery, test an OTA update and a deliberately unhealthy test image on
+the actual XIAO board. Confirm the previous slot is selected automatically
+after a failed startup. A desktop build cannot verify bootloader rollback or
+electrical safety.
+
+## Reuse notes
+
+The checked-out `42-Smart-Cluster-Sign` sources and its
+`08-cloud-pull-ota-updates.adoc` and `10-firmware-rollback.adoc` documents were
+reviewed before implementation. Reuse/adaptation map:
+
+| Prior project component | Lamp adaptation |
+| --- | --- |
+| `42-Smart-Cluster-Sign/src/ota.cpp` | `src/ota.cpp`: manifest selection, version check, partition-space check, streamed size/SHA-256 validation, and `Update` installation. TLS now validates against the ESP32 built-in CA bundle. |
+| `src/ota_rollback.cpp` | `src/firmware_health.cpp`: ESP-IDF pending-verification and mark-valid/rollback calls. The source project currently uses ESP OTA state APIs; the older documentation describes a different manual-flag approach. |
+| `src/telegram_bot.cpp` | `src/telegram.cpp`: chat filtering, update offsets, queued replies, and worker-task networking. |
+| `src/utils.cpp` | `src/wifi.cpp`: station association management, persisted association-failure count, and provisioning portal. |
+| `src/file_system.cpp` | `src/settings.cpp`: lamp-specific NVS configuration and runtime-state persistence, instead of sign-specific filesystem settings. |
+| `src/battery_management.cpp` | `src/battery.cpp`: reusable responsibility only; its ADC pin, divider, scaling, and thresholds were not copied. |
+| `src/watchdog.cpp` | Not copied: board/core watchdog behavior still requires on-device validation. Network work is isolated from the main loop, but no project-specific watchdog policy is enabled yet. |
+
+The sign's GPIOs, ADC scale, device settings, UI, credentials, and
+`setInsecure()` transport were not carried over. The two projects remain
+independent; OTA URLs point only to this lamp repository.
+
+Useful hardware references:
+
+- [Seeed XIAO ESP32-S3 getting started and pin map](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/)
+- [ESP-IDF OTA and rollback behavior](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/system/ota.html)

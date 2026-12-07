@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "default": {
+    "enabled": false,
+    "version": "0.1.0",
+    "url": "",
+    "size": 0,
+    "sha256": ""
+  },
+  "devices": {
+    "xiao-esp32s3": {
+      "enabled": false,
+      "version": "0.1.0",
+      "url": "",
+      "size": 0,
+      "sha256": ""
+    }
+  }
+}
+

@@ -1,0 +1,8 @@
+profiles:
+  default:
+    fqbn: esp32:esp32:XIAO_ESP32S3
+    platforms:
+      - platform: esp32:esp32 (3.3.12)
+    libraries:
+      - ArduinoJson (7.4.3)
+
