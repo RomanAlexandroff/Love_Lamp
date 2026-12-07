@@ -80,6 +80,8 @@ void application_loop(void)
 			"application",
 			"Incoming Telegram message started the light cycle");
 	}
+	if (telegram_take_ota_request())
+		ota_request();
 	animation_update();
 	application_apply_lamp_state();
 	ota_update(network_ready, animation_is_active());

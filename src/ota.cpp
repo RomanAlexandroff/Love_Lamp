@@ -15,6 +15,8 @@ namespace
 uint32_t last_check_at = 0;
 bool first_check_done = false;
 volatile bool task_running = false;
+bool request_pending = false;
+bool worker_requested = false;
 
 bool ota_parse_version(const char *version, uint32_t parts[3])
 {
@@ -251,12 +253,13 @@ bool ota_install_firmware(
 
 	diagnostics_log(
 		diagnostic_info, "ota", "Verified firmware installed; rebooting");
+	telegram_send_status("OTA firmware verified and installed; rebooting.");
 	delay(250);
 	ESP.restart();
 	return (true);
 }
 
-bool ota_check_manifest_and_install(void)
+bool ota_check_manifest_and_install(bool requested)
 {
 	WiFiClientSecure client;
 	HTTPClient http;
@@ -309,6 +312,8 @@ bool ota_check_manifest_and_install(void)
 	}
 	if (!(entry["enabled"] | false))
 	{
+		if (requested)
+			telegram_send_status("OTA updates are disabled in the manifest.");
 		return (true);
 	}
 
@@ -326,18 +331,27 @@ bool ota_check_manifest_and_install(void)
 	}
 	if (!ota_is_newer_version(version))
 	{
+		if (requested)
+			telegram_send_status("No newer OTA firmware is available.");
 		return (true);
 	}
 
 	diagnostics_log(
 		diagnostic_info, "ota", "New firmware available: %s", version);
+	telegram_send_status("New OTA firmware found; downloading and verifying.");
 	return (ota_install_firmware(url, size, checksum));
 }
 
 void ota_worker(void *context)
 {
+	bool requested;
+
 	(void)context;
-	ota_check_manifest_and_install();
+	requested = worker_requested;
+	if (requested)
+		telegram_send_status("Starting OTA update check.");
+	if (!ota_check_manifest_and_install(requested))
+		telegram_send_status("OTA check or installation failed; see Serial log.");
 	task_running = false;
 	vTaskDelete(nullptr);
 }
@@ -347,12 +361,19 @@ void ota_begin(void)
 {
 	last_check_at = millis();
 	first_check_done = false;
+	request_pending = false;
+}
+
+void ota_request(void)
+{
+	request_pending = true;
 }
 
 void ota_update(bool network_ready, bool application_busy)
 {
 	uint32_t required_delay;
 	BaseType_t created;
+	bool requested;
 
 	if (!network_ready || application_busy || task_running)
 	{
@@ -364,7 +385,7 @@ void ota_update(bool network_ready, bool application_busy)
 	{
 		required_delay = lamp_config::ota_check_interval_ms;
 	}
-	if (millis() - last_check_at < required_delay)
+	if (!request_pending && millis() - last_check_at < required_delay)
 	{
 		return;
 	}
@@ -372,11 +393,15 @@ void ota_update(bool network_ready, bool application_busy)
 	last_check_at = millis();
 	first_check_done = true;
 	task_running = true;
+	requested = request_pending;
+	request_pending = false;
+	worker_requested = requested;
 	created = xTaskCreate(ota_worker, "ota", 16'384, nullptr, 1, nullptr);
 	if (created != pdPASS)
 	{
 		task_running = false;
 		first_check_done = false;
+		request_pending = requested;
 		diagnostics_log(diagnostic_error, "ota", "Could not start OTA worker");
 	}
 }

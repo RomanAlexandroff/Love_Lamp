@@ -1,6 +1,6 @@
 #include "firmware.h"
 
-bool verifyRollbackLater()
+extern "C" bool verifyRollbackLater()
 {
 	return (true);
 }

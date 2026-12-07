@@ -13,18 +13,68 @@
 namespace
 {
 constexpr const char *affectionate_messages[] = {
-	"I’m thinking of you ❤️",
-	"Sending you a little hug from afar 🤗",
-	"You make my day brighter 💛",
-	"A kiss from Rome 😘",
-	"I love you, always 💕",
+	"Myslím na tebe, lásko.",
+	"Posílám ti pusu do Říma.",
+	"Chybíš mi každý den.",
+	"Objímám tě přes všechny kilometry.",
+	"Miluji tě celým srdcem.",
+	"Těším se, až tě zase uvidím.",
+	"Jsi moje nejmilejší myšlenka.",
+	"Posílám ti kousek svého srdce.",
+	"S tebou je můj svět krásnější.",
+	"Jsi moje radost, lásko.",
+	"Dneska na tebe obzvlášť myslím.",
+	"Přeji ti krásný den, miláčku.",
+	"Posílám ti pohlazení na dálku.",
+	"Už se nemůžu dočkat tvého objetí.",
+	"Máš u mě schovanou velikou pusu.",
+	"Jsem šťastná, že tě mám.",
+	"Jsi moje bezpečné místo.",
+	"I na dálku jsem s tebou.",
+	"Moje srdce patří tobě.",
+	"Posílám ti úsměv z Prahy.",
+	"Každý den tě mám radši.",
+	"Jsi můj nejoblíbenější člověk.",
+	"Myslím na naše společné chvíle.",
+	"Tvoje objetí mi moc chybí.",
+	"Posílám ti tisíc malých pus.",
+	"Jsem na tebe moc pyšná.",
+	"Děkuji, že jsi v mém životě.",
+	"Moc se těším na naši společnou budoucnost.",
+	"Jsi moje sluníčko.",
+	"Posílám ti hřejivé objetí.",
+	"Ty a já, i když nás dělí dálka.",
+	"Přeji ti klidný a krásný večer.",
+	"Dobrou noc, moje lásko.",
+	"Krásné ráno, miláčku.",
+	"Držím tě za ruku alespoň v myšlenkách.",
+	"Jsi to nejlepší, co mě potkalo.",
+	"Tvůj úsměv mi rozjasní den.",
+	"Posílám ti lásku z Prahy do Říma.",
+	"Těším se na každý další den s tebou.",
+	"Moje myšlenky dnes letí za tebou.",
+	"Jsi moje nejkrásnější jistota.",
+	"Ať víš, že tě moc miluji.",
+	"Chybí mi tvůj hlas.",
+	"Posílám ti něžnou pusu.",
+	"S tebou je i obyčejný den krásný.",
+	"Máš ve mně vždycky oporu.",
+	"Miluji naše společné sny.",
+	"Počítám dny do našeho setkání.",
+	"Jsi můj domov, ať jsi kdekoli.",
+	"Myslím na tebe před spaním.",
+	"Posílám ti malé připomenutí, že tě miluji.",
+	"Jsem ráda, že naše cesty vedou k sobě.",
+	"Objala bych tě právě teď.",
+	"Tvoje láska mě zahřívá i na dálku.",
+	"Jsi moje nejoblíbenější část dne.",
+	"Brzy budeme zase spolu, lásko.",
 };
 
 QueueHandle_t incoming_queue = nullptr;
 QueueHandle_t reply_queue = nullptr;
+QueueHandle_t ota_queue = nullptr;
 volatile bool wifi_ready = false;
-volatile bool reset_pending_updates = false;
-bool previous_network_ready = false;
 bool telegram_initialized = false;
 uint32_t last_poll_at = 0;
 uint32_t next_initial_poll_at = 0;
@@ -66,15 +116,13 @@ void telegram_worker(void *context)
 				}
 			}
 
-			if (!settings_telegram_updates_initialized() ||
-				reset_pending_updates)
+			if (!settings_telegram_updates_initialized())
 			{
 				if (static_cast<int32_t>(millis() - next_initial_poll_at) >= 0)
 				{
 					next_initial_poll_at = millis() + 30'000;
 					if (telegram_poll_updates(true))
 					{
-						reset_pending_updates = false;
 						last_poll_at = millis();
 					}
 				}
@@ -83,10 +131,7 @@ void telegram_worker(void *context)
 				lamp_config::telegram_poll_interval_ms)
 			{
 				last_poll_at = millis();
-				if (!telegram_poll_updates(false))
-				{
-					reset_pending_updates = true;
-				}
+				telegram_poll_updates(false);
 			}
 		}
 		vTaskDelay(pdMS_TO_TICKS(100));
@@ -155,6 +200,7 @@ bool telegram_poll_updates(bool discard_pending)
 	JsonObject update;
 	JsonObject message;
 	String chat_id;
+	String text;
 	uint8_t incoming_message;
 	size_t update_index;
 
@@ -208,12 +254,29 @@ bool telegram_poll_updates(bool discard_pending)
 		chat_id = String(message["chat"]["id"].as<long long>());
 		if (chat_id == settings_telegram_chat_id())
 		{
+			text = message["text"] | "";
+			if (text == "/ota")
+			{
+				incoming_message = 1;
+				if (xQueueSend(ota_queue, &incoming_message, 0) != pdTRUE)
+				{
+					telegram_send_status("OTA request queue is full.");
+					next_offset = update_id;
+					break;
+				}
+				else
+					telegram_send_status(
+						"OTA check queued; it will start when the lamp is idle.");
+				continue;
+			}
 			incoming_message = 1;
 			if (xQueueSend(incoming_queue, &incoming_message, 0) != pdTRUE)
 			{
 				diagnostics_log(diagnostic_warning,
 					"telegram",
 					"Incoming-message queue is full");
+				next_offset = update_id;
+				break;
 			}
 		}
 	}
@@ -237,6 +300,9 @@ bool telegram_make_request(
 	HTTPClient http;
 	String url;
 	int status;
+	JsonDocument document;
+	DeserializationError error;
+	String response_text;
 
 	token = settings_telegram_token();
 	if (token.isEmpty())
@@ -265,12 +331,17 @@ bool telegram_make_request(
 		http.addHeader("Content-Type", "application/x-www-form-urlencoded");
 		status = http.POST(body);
 	}
-	if (status > 0 && response != nullptr)
+	if (status == HTTP_CODE_OK)
 	{
-		*response = http.getString();
+		response_text = http.getString();
+		if (response != nullptr)
+			*response = response_text;
 	}
 	http.end();
-	return (status == HTTP_CODE_OK);
+	if (status != HTTP_CODE_OK)
+		return (false);
+	error = deserializeJson(document, response_text);
+	return (!error && document["ok"].as<bool>());
 }
 
 String telegram_encode_url(const String &value)
@@ -308,7 +379,9 @@ bool telegram_begin(void)
 	telegram_initialized = settings_has_telegram_credentials();
 	incoming_queue = xQueueCreate(8, sizeof(uint8_t));
 	reply_queue = xQueueCreate(8, sizeof(uint8_t));
-	if (incoming_queue == nullptr || reply_queue == nullptr)
+	ota_queue = xQueueCreate(8, sizeof(uint8_t));
+	if (incoming_queue == nullptr || reply_queue == nullptr ||
+		ota_queue == nullptr)
 	{
 		if (incoming_queue != nullptr)
 		{
@@ -319,6 +392,11 @@ bool telegram_begin(void)
 		{
 			vQueueDelete(reply_queue);
 			reply_queue = nullptr;
+		}
+		if (ota_queue != nullptr)
+		{
+			vQueueDelete(ota_queue);
+			ota_queue = nullptr;
 		}
 		diagnostics_log(diagnostic_error,
 			"telegram",
@@ -337,6 +415,8 @@ bool telegram_begin(void)
 		incoming_queue = nullptr;
 		vQueueDelete(reply_queue);
 		reply_queue = nullptr;
+		vQueueDelete(ota_queue);
+		ota_queue = nullptr;
 		diagnostics_log(
 			diagnostic_error, "telegram", "Could not start Telegram worker");
 		return (false);
@@ -346,11 +426,6 @@ bool telegram_begin(void)
 
 void telegram_update(bool network_ready)
 {
-	if (network_ready && !previous_network_ready)
-	{
-		reset_pending_updates = true;
-	}
-	previous_network_ready = network_ready;
 	wifi_ready = network_ready;
 }
 
@@ -379,6 +454,34 @@ bool telegram_send_affectionate_message(void)
 	{
 		diagnostics_log(
 			diagnostic_error, "telegram", "Could not queue affectionate reply");
+		return (false);
+	}
+	return (true);
+}
+
+bool telegram_take_ota_request(void)
+{
+	uint8_t request;
+	bool received;
+
+	received = false;
+	while (ota_queue != nullptr &&
+		xQueueReceive(ota_queue, &request, 0) == pdTRUE)
+		received = true;
+	return (received);
+}
+
+bool telegram_send_status(const char *text)
+{
+	String body;
+	String response;
+
+	body = "chat_id=" + telegram_encode_url(settings_telegram_chat_id()) +
+		"&text=" + telegram_encode_url(text);
+	if (!telegram_make_request("sendMessage", body, &response))
+	{
+		diagnostics_log(
+			diagnostic_warning, "telegram", "Could not send status message");
 		return (false);
 	}
 	return (true);

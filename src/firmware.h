@@ -84,9 +84,12 @@ bool wifi_time_is_synchronized(void);
 bool telegram_begin(void);
 void telegram_update(bool network_ready);
 bool telegram_take_incoming_message(void);
+bool telegram_take_ota_request(void);
 bool telegram_send_affectionate_message(void);
+bool telegram_send_status(const char *text);
 
 void ota_begin(void);
+void ota_request(void);
 void ota_update(bool network_ready, bool application_busy);
 
 void firmware_health_validate(bool local_initialization_succeeded);

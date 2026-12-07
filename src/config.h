@@ -19,13 +19,13 @@ namespace lamp_config
 	constexpr float battery_divider_ratio = 0.0f;
 
 	constexpr uint32_t touch_poll_interval_ms = 15;
-	constexpr uint32_t long_touch_duration_ms = 800;
+	constexpr uint32_t long_touch_duration_ms = 1500;
 	constexpr uint32_t touch_debounce_ms = 50;
 	constexpr uint32_t touch_baseline_samples = 24;
 	constexpr float touch_threshold_ratio = 0.06f;
 	constexpr uint32_t touch_threshold_floor = 40;
 
-	constexpr uint32_t telegram_poll_interval_ms = 60'000;
+	constexpr uint32_t telegram_poll_interval_ms = 10UL * 60UL * 1000UL;
 	constexpr uint32_t wifi_association_timeout_ms = 15'000;
 	constexpr uint32_t ota_check_interval_ms = 6UL * 60UL * 60UL * 1000UL;
 	constexpr uint32_t ota_initial_delay_ms = 30'000;

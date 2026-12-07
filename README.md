@@ -53,7 +53,7 @@ been electrically validated. In [`src/config.h`](src/config.h), D0/D1/D4 are
 provisional GPIO choices for warm LED, cold LED, and touch respectively. Verify
 the LED PCB connections, MOSFET gate levels/current, the original touch IC
 isolation, and touch-sensor signal polarity before connecting the controller.
-The current touch threshold and 800 ms long-touch threshold also require
+The current touch threshold and 1500 ms long-touch threshold also require
 measurement on the assembled lamp.
 
 Battery monitoring and provisioning are deliberately inhibited by default:
@@ -66,6 +66,8 @@ charging path before powering the assembled device.
 Deep sleep remains disabled until touch wake-up and held-touch classification
 have been verified on the assembled hardware. This avoids sacrificing the long
 touch response while its timing is still unproven.
+Deep-sleep wake compensation is not implemented. Wake latency must be measured
+on the assembled device, including startup and touch initialization.
 
 ## First-time setup
 
@@ -83,9 +85,15 @@ repository.
 
 After provisioning, a Telegram `message` from the configured chat starts the
 light cycle. A short touch cancels it; a long touch cancels it and attempts to
-send a randomly selected affectionate reply. A short touch in normal operation
-cycles warm, cold, mixed, and off. Telegram polling is currently once per
-minute. Telegram requests and OTA downloads run on worker tasks, so network
+send a randomly selected Czech affectionate reply. `/ota` queues an immediate
+update check, deferred until the communication animation is inactive. OTA
+checks report their status to the configured Telegram chat on a best-effort
+basis; the installed message precedes reboot and is not proof of a healthy
+boot. A short touch in normal operation
+cycles warm, cold, mixed, and off. Telegram polling is currently once every
+10 minutes while awake. After its first initialization, the lamp resumes
+polling from its saved update offset when connectivity returns. Telegram
+requests and OTA downloads run on worker tasks, so network
 timeouts do not block touch sampling or animation timing in the Arduino loop.
 The active-cycle flag and synchronized start time are stored in NVS so the
 12-hour limit and current animation phase can be restored after a reboot. If
@@ -107,6 +115,24 @@ Wi-Fi and Telegram availability are intentionally not part of this health
 decision.
 The sketch overrides Arduino Core's weak `verifyRollbackLater()` hook so the
 core does not auto-confirm the image before these local checks run.
+
+### Firmware Release Manager
+
+Install `git`, `gh`, Python 3, Arduino CLI and the build dependencies above;
+authenticate `gh` for `RomanAlexandroff/Love_Lamp`. Commit and push a clean
+`main` branch after increasing `firmware_version` above the manifest version.
+Run `make release` and confirm the summary. It builds the XIAO sketch and
+publishes the firmware and its SHA-256 metadata to this repository's releases.
+It does not inspect Wi-Fi credentials. Existing release tags are not replaced.
+
+The release workflow downloads and verifies the asset against its metadata,
+then opens a manifest pull request for review. GitHub Actions must be allowed
+to create pull requests in the repository settings. The workflow preserves
+`enabled`, so explicitly enable the intended entry in the reviewed PR when
+ready. If Actions cannot open a PR, run `make publish-manifest` locally using
+the release metadata and firmware in `build/firmware-release`, then review,
+enable, commit, and push the manifest yourself. Publishing a release alone
+does not enable updates.
 
 Before delivery, test an OTA update and a deliberately unhealthy test image on
 the actual XIAO board. Confirm the previous slot is selected automatically
