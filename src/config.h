@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <hal/adc_types.h>
 
 namespace lamp_config
 {
@@ -14,9 +15,11 @@ namespace lamp_config
 	constexpr uint8_t cold_led_pin = D1;
 	constexpr uint8_t touch_pin = D4;
 
-	constexpr int battery_adc_pin = -1;
-	constexpr uint16_t provisioning_min_battery_mv = 0;
-	constexpr float battery_divider_ratio = 0.0f;
+	constexpr adc_channel_t battery_adc_channel = ADC_CHANNEL_5;
+	constexpr bool battery_sense_connected = false;
+	constexpr uint16_t provisioning_min_battery_raw = 800;
+	constexpr uint8_t battery_samples = 5;
+	constexpr uint32_t battery_sample_interval_ms = 100;
 
 	constexpr uint32_t touch_poll_interval_ms = 15;
 	constexpr uint32_t long_touch_duration_ms = 1500;

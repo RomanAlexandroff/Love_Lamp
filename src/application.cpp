@@ -67,6 +67,7 @@ void application_loop(void)
 	t_touch_event event;
 	bool network_ready;
 
+	battery_update();
 	wifi_update();
 	event = touch_poll();
 	if (event != touch_event_none)

@@ -58,7 +58,7 @@ bool settings_has_wifi_credentials(void);
 bool settings_has_telegram_credentials(void);
 
 void battery_begin(void);
-int32_t battery_voltage_millivolts(void);
+void battery_update(void);
 bool battery_provisioning_power_available(void);
 
 bool lamp_begin(void);

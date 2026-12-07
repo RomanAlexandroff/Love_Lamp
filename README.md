@@ -56,12 +56,15 @@ isolation, and touch-sensor signal polarity before connecting the controller.
 The current touch threshold and 1500 ms long-touch threshold also require
 measurement on the assembled lamp.
 
-Battery monitoring and provisioning are deliberately inhibited by default:
-the ADC pin, divider ratio, and provisioning battery threshold are unset. Add
-and measure the voltage-divider circuit before configuring those values. The
-XIAO ESP32-S3 has its own battery-charging circuitry; do not connect its charger
-in parallel with the lamp's existing charger. Choose and verify a single
-charging path before powering the assembled device.
+Battery monitoring uses the sign's five-sample, 12-bit ADC approach, at
+100 ms intervals and 12 dB attenuation. ADC1 channel 5 is XIAO D5 (GPIO6);
+its averaged raw count must be at least 800 for provisioning. This is a raw
+count, not millivolts or a percentage, and must be calibrated for the sensing
+circuit. The XIAO ESP32-S3 BAT pad is not internally connected to this ADC.
+Battery sensing remains inhibited until a safely scaled battery signal is
+connected to D5, calibrated and `battery_sense_connected` is set to `true`.
+Never connect a 4.2 V battery directly to a GPIO. The XIAO's onboard charger
+must not be used in parallel with the lamp's existing charger.
 
 Deep sleep remains disabled until touch wake-up and held-touch classification
 have been verified on the assembled hardware. This avoids sacrificing the long
@@ -152,7 +155,7 @@ reviewed before implementation. Reuse/adaptation map:
 | `src/telegram_bot.cpp` | `src/telegram.cpp`: chat filtering, update offsets, queued replies, and worker-task networking. |
 | `src/utils.cpp` | `src/wifi.cpp`: station association management, persisted association-failure count, and provisioning portal. |
 | `src/file_system.cpp` | `src/settings.cpp`: lamp-specific NVS configuration and runtime-state persistence, instead of sign-specific filesystem settings. |
-| `src/battery_management.cpp` | `src/battery.cpp`: reusable responsibility only; its ADC pin, divider, scaling, and thresholds were not copied. |
+| `src/battery_management.cpp` | `src/battery.cpp`: five averaged ADC1 samples, adapted to the ESP32-S3 oneshot driver and a separate ADC channel. The raw threshold must be calibrated for the sensing circuit. |
 | `src/watchdog.cpp` | Not copied: board/core watchdog behavior still requires on-device validation. Network work is isolated from the main loop, but no project-specific watchdog policy is enabled yet. |
 
 The sign's GPIOs, ADC scale, device settings, UI, credentials, and
