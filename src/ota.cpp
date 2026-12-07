@@ -5,6 +5,8 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <ctype.h>
+#include <esp_rtc_time.h>
+#include <esp_sleep.h>
 #include <mbedtls/sha256.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -12,8 +14,7 @@
 
 namespace
 {
-uint32_t last_check_at = 0;
-bool first_check_done = false;
+RTC_DATA_ATTR uint64_t next_check_us = 0;
 volatile bool task_running = false;
 bool request_pending = false;
 bool worker_requested = false;
@@ -359,8 +360,12 @@ void ota_worker(void *context)
 
 void ota_begin(void)
 {
-	last_check_at = millis();
-	first_check_done = false;
+	if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER &&
+		esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TOUCHPAD)
+	{
+		next_check_us = esp_rtc_get_time_us() +
+			static_cast<uint64_t>(lamp_config::ota_initial_delay_ms) * 1000;
+	}
 	request_pending = false;
 }
 
@@ -371,27 +376,23 @@ void ota_request(void)
 
 void ota_update(bool network_ready, bool application_busy)
 {
-	uint32_t required_delay;
 	BaseType_t created;
 	bool requested;
+	uint64_t now;
 
 	if (!network_ready || application_busy || task_running)
 	{
 		return;
 	}
 
-	required_delay = lamp_config::ota_initial_delay_ms;
-	if (first_check_done)
-	{
-		required_delay = lamp_config::ota_check_interval_ms;
-	}
-	if (!request_pending && millis() - last_check_at < required_delay)
+	now = esp_rtc_get_time_us();
+	if (!request_pending && now < next_check_us)
 	{
 		return;
 	}
 
-	last_check_at = millis();
-	first_check_done = true;
+	next_check_us = now +
+		static_cast<uint64_t>(lamp_config::ota_check_interval_ms) * 1000;
 	task_running = true;
 	requested = request_pending;
 	request_pending = false;
@@ -400,8 +401,14 @@ void ota_update(bool network_ready, bool application_busy)
 	if (created != pdPASS)
 	{
 		task_running = false;
-		first_check_done = false;
+		next_check_us = now +
+			static_cast<uint64_t>(lamp_config::ota_initial_delay_ms) * 1000;
 		request_pending = requested;
 		diagnostics_log(diagnostic_error, "ota", "Could not start OTA worker");
 	}
+}
+
+bool ota_sleep_ready(void)
+{
+	return (!task_running && !request_pending);
 }

@@ -4,8 +4,10 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <esp_rtc_time.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 
 #include "config.h"
@@ -73,15 +75,21 @@ constexpr const char *affectionate_messages[] = {
 
 QueueHandle_t incoming_queue = nullptr;
 QueueHandle_t reply_queue = nullptr;
+QueueHandle_t reply_result_queue = nullptr;
 QueueHandle_t ota_queue = nullptr;
+SemaphoreHandle_t worker_mutex = nullptr;
+RTC_DATA_ATTR uint64_t next_poll_us = 0;
 volatile bool wifi_ready = false;
+bool poll_attempted = false;
 bool telegram_initialized = false;
 uint32_t last_poll_at = 0;
 uint32_t next_initial_poll_at = 0;
 uint32_t next_reply_attempt_at = 0;
+uint8_t initial_replies_waiting = 0;
 
 bool telegram_poll_updates(bool discard_pending);
-void telegram_enqueue_affectionate_reply(void);
+bool telegram_enqueue_affectionate_reply(void);
+void telegram_post_reply_result(t_reply_result result);
 bool telegram_send_pending_reply(void);
 bool telegram_make_request(
 	const String &method, const String &body, String *response);
@@ -95,14 +103,28 @@ void telegram_worker(void *context)
 	request = 0;
 	while (true)
 	{
+		xSemaphoreTake(worker_mutex, portMAX_DELAY);
+		if (!telegram_initialized && settings_has_telegram_credentials())
+			telegram_initialized = true;
 		while (xQueueReceive(reply_queue, &request, 0) == pdTRUE)
 		{
-			telegram_enqueue_affectionate_reply();
+			if (!telegram_enqueue_affectionate_reply())
+				telegram_post_reply_result(reply_result_failed);
+			else if (!wifi_ready || !telegram_initialized)
+				telegram_post_reply_result(reply_result_failed);
+			else
+			{
+				initial_replies_waiting++;
+				next_reply_attempt_at = millis();
+			}
 		}
-
-		if (!telegram_initialized && settings_has_telegram_credentials())
+		if (!wifi_ready || !telegram_initialized)
 		{
-			telegram_initialized = true;
+			while (initial_replies_waiting > 0)
+			{
+				telegram_post_reply_result(reply_result_failed);
+				initial_replies_waiting--;
+			}
 		}
 		if (wifi_ready && telegram_initialized)
 		{
@@ -112,7 +134,17 @@ void telegram_worker(void *context)
 				next_reply_attempt_at = millis() + 30'000;
 				if (telegram_send_pending_reply())
 				{
+					telegram_post_reply_result(reply_result_sent);
+					initial_replies_waiting = 0;
 					next_reply_attempt_at = millis();
+				}
+				else
+				{
+					while (initial_replies_waiting > 0)
+					{
+						telegram_post_reply_result(reply_result_failed);
+						initial_replies_waiting--;
+					}
 				}
 			}
 
@@ -121,24 +153,33 @@ void telegram_worker(void *context)
 				if (static_cast<int32_t>(millis() - next_initial_poll_at) >= 0)
 				{
 					next_initial_poll_at = millis() + 30'000;
+					poll_attempted = true;
 					if (telegram_poll_updates(true))
 					{
 						last_poll_at = millis();
 					}
+					next_poll_us = esp_rtc_get_time_us() +
+						static_cast<uint64_t>(
+							lamp_config::telegram_poll_interval_ms) * 1000;
 				}
 			}
 			else if (millis() - last_poll_at >=
 				lamp_config::telegram_poll_interval_ms)
 			{
 				last_poll_at = millis();
+				poll_attempted = true;
 				telegram_poll_updates(false);
+				next_poll_us = esp_rtc_get_time_us() +
+					static_cast<uint64_t>(
+						lamp_config::telegram_poll_interval_ms) * 1000;
 			}
 		}
+		xSemaphoreGive(worker_mutex);
 		vTaskDelay(pdMS_TO_TICKS(100));
 	}
 }
 
-void telegram_enqueue_affectionate_reply(void)
+bool telegram_enqueue_affectionate_reply(void)
 {
 	size_t count;
 	const char *text;
@@ -150,9 +191,19 @@ void telegram_enqueue_affectionate_reply(void)
 		diagnostics_log(diagnostic_error,
 			"telegram",
 			"Could not persist affectionate reply");
-		return;
+		return (false);
 	}
 	diagnostics_log(diagnostic_info, "telegram", "Affectionate reply queued");
+	return (true);
+}
+
+void telegram_post_reply_result(t_reply_result result)
+{
+	if (reply_result_queue == nullptr ||
+		xQueueSend(reply_result_queue, &result, 0) != pdTRUE)
+		diagnostics_log(diagnostic_error,
+			"telegram",
+			"Could not queue reply animation");
 }
 
 bool telegram_send_pending_reply(void)
@@ -379,9 +430,12 @@ bool telegram_begin(void)
 	telegram_initialized = settings_has_telegram_credentials();
 	incoming_queue = xQueueCreate(8, sizeof(uint8_t));
 	reply_queue = xQueueCreate(8, sizeof(uint8_t));
+	reply_result_queue = xQueueCreate(8, sizeof(t_reply_result));
 	ota_queue = xQueueCreate(8, sizeof(uint8_t));
+	worker_mutex = xSemaphoreCreateMutex();
 	if (incoming_queue == nullptr || reply_queue == nullptr ||
-		ota_queue == nullptr)
+		reply_result_queue == nullptr ||
+		ota_queue == nullptr || worker_mutex == nullptr)
 	{
 		if (incoming_queue != nullptr)
 		{
@@ -393,10 +447,20 @@ bool telegram_begin(void)
 			vQueueDelete(reply_queue);
 			reply_queue = nullptr;
 		}
+		if (reply_result_queue != nullptr)
+		{
+			vQueueDelete(reply_result_queue);
+			reply_result_queue = nullptr;
+		}
 		if (ota_queue != nullptr)
 		{
 			vQueueDelete(ota_queue);
 			ota_queue = nullptr;
+		}
+		if (worker_mutex != nullptr)
+		{
+			vSemaphoreDelete(worker_mutex);
+			worker_mutex = nullptr;
 		}
 		diagnostics_log(diagnostic_error,
 			"telegram",
@@ -404,7 +468,7 @@ bool telegram_begin(void)
 		return (false);
 	}
 
-	last_poll_at = millis();
+	last_poll_at = millis() - lamp_config::telegram_poll_interval_ms;
 	next_initial_poll_at = millis();
 	next_reply_attempt_at = millis();
 	created =
@@ -415,8 +479,12 @@ bool telegram_begin(void)
 		incoming_queue = nullptr;
 		vQueueDelete(reply_queue);
 		reply_queue = nullptr;
+		vQueueDelete(reply_result_queue);
+		reply_result_queue = nullptr;
 		vQueueDelete(ota_queue);
 		ota_queue = nullptr;
+		vSemaphoreDelete(worker_mutex);
+		worker_mutex = nullptr;
 		diagnostics_log(
 			diagnostic_error, "telegram", "Could not start Telegram worker");
 		return (false);
@@ -459,6 +527,13 @@ bool telegram_send_affectionate_message(void)
 	return (true);
 }
 
+bool telegram_take_reply_result(t_reply_result *result)
+{
+	if (result == nullptr || reply_result_queue == nullptr)
+		return (false);
+	return (xQueueReceive(reply_result_queue, result, 0) == pdTRUE);
+}
+
 bool telegram_take_ota_request(void)
 {
 	uint8_t request;
@@ -485,4 +560,41 @@ bool telegram_send_status(const char *text)
 		return (false);
 	}
 	return (true);
+}
+
+bool telegram_prepare_sleep(bool require_poll)
+{
+	if (worker_mutex == nullptr ||
+		xSemaphoreTake(worker_mutex, 0) != pdTRUE)
+		return (false);
+	if ((require_poll && settings_has_telegram_credentials() &&
+			!poll_attempted) ||
+		uxQueueMessagesWaiting(incoming_queue) != 0 ||
+		uxQueueMessagesWaiting(reply_queue) != 0 ||
+		uxQueueMessagesWaiting(reply_result_queue) != 0 ||
+		uxQueueMessagesWaiting(ota_queue) != 0)
+	{
+		xSemaphoreGive(worker_mutex);
+		return (false);
+	}
+	return (true);
+}
+
+void telegram_cancel_sleep(void)
+{
+	if (worker_mutex != nullptr)
+		xSemaphoreGive(worker_mutex);
+}
+
+uint64_t telegram_sleep_interval_us(void)
+{
+	uint64_t now;
+
+	if (!poll_attempted)
+		return (static_cast<uint64_t>(
+			lamp_config::telegram_poll_interval_ms) * 1000);
+	now = esp_rtc_get_time_us();
+	if (now >= next_poll_us)
+		return (1000);
+	return (next_poll_us - now);
 }

@@ -14,9 +14,10 @@ namespace lamp_config
 	constexpr uint8_t warm_led_pin = D0;
 	constexpr uint8_t cold_led_pin = D1;
 	constexpr uint8_t touch_pin = D4;
+	constexpr uint32_t led_pwm_frequency_hz = 5000;
+	constexpr uint8_t led_pwm_resolution_bits = 8;
 
 	constexpr adc_channel_t battery_adc_channel = ADC_CHANNEL_5;
-	constexpr bool battery_sense_connected = false;
 	constexpr uint16_t provisioning_min_battery_raw = 800;
 	constexpr uint8_t battery_samples = 5;
 	constexpr uint32_t battery_sample_interval_ms = 100;
@@ -37,6 +38,7 @@ namespace lamp_config
 	constexpr uint32_t communication_off_duration_ms = 120'000;
 	constexpr uint32_t communication_timeout_ms = 12UL * 60UL * 60UL * 1000UL;
 
-	constexpr bool enable_deep_sleep = false;
+	constexpr uint32_t sleep_idle_delay_ms = 35'000;
+	constexpr uint32_t sleep_network_timeout_ms = 60'000;
 	constexpr char provisioning_ap_prefix[] = "AffectionLamp-";
 } // namespace lamp_config

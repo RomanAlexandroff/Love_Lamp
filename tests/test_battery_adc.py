@@ -15,11 +15,6 @@ class BatteryAdcTests(unittest.TestCase):
             (path / "esp_adc").mkdir()
             for name in ("battery.cpp", "config.h", "firmware.h"):
                 text = (ROOT / "src" / name).read_text()
-                if name == "config.h":
-                    text = text.replace(
-                        "battery_sense_connected = false",
-                        "battery_sense_connected = true",
-                    )
                 (path / name).write_text(text)
             (path / "Arduino.h").write_text("""
 #pragma once

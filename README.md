@@ -43,8 +43,8 @@ slot.
 The firmware uses the ESP32 Arduino Core's built-in TLS CA bundle for Telegram,
 the manifest, and release downloads. It does not use `setInsecure()`.
 After Wi-Fi association it synchronizes the clock with NTP before making
-certificate-validated HTTPS requests. Wi-Fi modem sleep is enabled; deep sleep
-is still withheld until wake-up and long-touch timing are measured.
+certificate-validated HTTPS requests. Wi-Fi modem sleep and deep sleep are
+enabled.
 
 ## Current hardware and configuration gates
 
@@ -61,16 +61,22 @@ Battery monitoring uses the sign's five-sample, 12-bit ADC approach, at
 its averaged raw count must be at least 800 for provisioning. This is a raw
 count, not millivolts or a percentage, and must be calibrated for the sensing
 circuit. The XIAO ESP32-S3 BAT pad is not internally connected to this ADC.
-Battery sensing remains inhibited until a safely scaled battery signal is
-connected to D5, calibrated and `battery_sense_connected` is set to `true`.
-Never connect a 4.2 V battery directly to a GPIO. The XIAO's onboard charger
-must not be used in parallel with the lamp's existing charger.
+An unconnected D5 can float and produce a misleading reading; a 4.2 V battery
+must not be connected directly to a GPIO. The XIAO's onboard charger must not
+be used in parallel with the lamp's existing charger.
 
-Deep sleep remains disabled until touch wake-up and held-touch classification
-have been verified on the assembled hardware. This avoids sacrificing the long
-touch response while its timing is still unproven.
-Deep-sleep wake compensation is not implemented. Wake latency must be measured
-on the assembled device, including startup and touch initialization.
+When the lamp is off and the communication animation is inactive, the firmware
+waits for network work to finish, then sleeps with touch and timer wake enabled.
+The timer schedules the next Telegram check approximately 10 minutes after the
+last attempt. It stays awake while the lamp is lit, an animation runs, the
+setup portal is active, or OTA work is pending. Lamp mode, animation state and
+configuration are retained in NVS; the touch baseline and OTA schedule use
+RTC memory across deep sleep.
+
+Touch wake reuses the saved untouched baseline and treats a wake-triggering
+touch as already pressed. Its duration includes Arduino startup time, but not
+the entire ROM/bootloader wake time. Consequently the 1500 ms boundary and
+wake sensitivity must be measured and calibrated on the assembled device.
 
 ## First-time setup
 
@@ -78,8 +84,9 @@ Provisioning eligibility is retained in NVS when there are no Wi-Fi
 credentials, or after three confirmed access-point association/authentication
 failures. A timeout after association (for example, IP configuration failure),
 Internet, DNS, and Telegram API failures do not count as association failures.
-The setup AP is only started when a configured battery ADC reading meets the
-configured threshold; with the checked-in defaults it cannot start. The portal
+The setup AP is only started when five ADC readings average at least 800.
+Without a valid battery sensing circuit this reading is not a battery level.
+The portal
 accepts Wi-Fi credentials, a dedicated Telegram bot token, and the permitted
 chat ID. Its WPA2 password is generated on-device, persisted in NVS, and
 printed to the local serial log when the portal starts; record it during
@@ -88,7 +95,20 @@ repository.
 
 After provisioning, a Telegram `message` from the configured chat starts the
 light cycle. A short touch cancels it; a long touch cancels it and attempts to
-send a randomly selected Czech affectionate reply. `/ota` queues an immediate
+send a randomly selected Czech affectionate reply. During each one-minute
+illuminated phase, both channels smoothly vary in brightness and color mix
+using randomized 2-8 second transitions. Each phase is followed by two minutes
+of darkness; the cycle ends after 12 hours or a touch.
+
+A successfully sent reply produces two warm brightness pulses. An offline or
+failed initial attempt produces three brief cold pulses; retry failures do not
+repeat the warning. A queued reply that is eventually sent produces the
+success animation. The preceding lamp mode or incoming animation resumes
+after feedback. These animations use 5 kHz PWM on the warm and cold GPIOs;
+normal lamp modes remain at full brightness. PWM and touch behavior must be
+checked on the actual lamp.
+
+`/ota` queues an immediate
 update check, deferred until the communication animation is inactive. OTA
 checks report their status to the configured Telegram chat on a best-effort
 basis; the installed message precedes reboot and is not proof of a healthy

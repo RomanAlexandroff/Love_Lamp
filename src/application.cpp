@@ -40,12 +40,16 @@ static void application_handle_touch(t_touch_event event)
 	{
 		animation_cancel();
 		if (event == touch_event_long)
-			telegram_send_affectionate_message();
+		{
+			if (!telegram_send_affectionate_message())
+				animation_start_feedback(reply_result_failed);
+		}
 		return;
 	}
 	if (event == touch_event_long)
 	{
-		telegram_send_affectionate_message();
+		if (!telegram_send_affectionate_message())
+			animation_start_feedback(reply_result_failed);
 		return;
 	}
 	next_mode = (static_cast<uint8_t>(lamp_get_mode()) + 1) %
@@ -56,8 +60,11 @@ static void application_handle_touch(t_touch_event event)
 
 static void application_apply_lamp_state(void)
 {
-	if (animation_is_active())
-		lamp_set_communication_light(animation_is_illuminated());
+	uint8_t warm;
+	uint8_t cold;
+
+	if (animation_get_levels(&warm, &cold))
+		lamp_set_animation_levels(warm, cold);
 	else
 		lamp_set_mode(lamp_get_mode());
 }
@@ -66,6 +73,7 @@ void application_loop(void)
 {
 	t_touch_event event;
 	bool network_ready;
+	t_reply_result result;
 
 	battery_update();
 	wifi_update();
@@ -84,7 +92,11 @@ void application_loop(void)
 	if (telegram_take_ota_request())
 		ota_request();
 	animation_update();
+	if (!animation_feedback_is_active() && telegram_take_reply_result(&result))
+		animation_start_feedback(result);
 	application_apply_lamp_state();
-	ota_update(network_ready, animation_is_active());
+	ota_update(network_ready,
+		animation_is_active() || animation_feedback_is_active());
+	power_update();
 	delay(2);
 }

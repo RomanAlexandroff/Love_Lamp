@@ -25,6 +25,12 @@ typedef enum e_touch_event
 	touch_event_long
 } t_touch_event;
 
+typedef enum e_reply_result
+{
+	reply_result_sent,
+	reply_result_failed
+} t_reply_result;
+
 void diagnostics_log(
 	t_diagnostic_level level, const char *component, const char *format, ...);
 
@@ -64,7 +70,7 @@ bool battery_provisioning_power_available(void);
 bool lamp_begin(void);
 void lamp_set_mode(t_lamp_mode mode);
 t_lamp_mode lamp_get_mode(void);
-void lamp_set_communication_light(bool illuminated);
+void lamp_set_animation_levels(uint8_t warm, uint8_t cold);
 
 void animation_begin(void);
 void animation_start(void);
@@ -72,25 +78,40 @@ void animation_cancel(void);
 void animation_update(void);
 bool animation_is_active(void);
 bool animation_is_illuminated(void);
+void animation_start_feedback(t_reply_result result);
+bool animation_feedback_is_active(void);
+bool animation_get_levels(uint8_t *warm, uint8_t *cold);
 
 bool touch_begin(void);
 t_touch_event touch_poll(void);
+bool touch_prepare_sleep(void);
+void touch_cancel_sleep(void);
+bool touch_is_pressed(void);
 
 bool wifi_begin(void);
 void wifi_update(void);
 bool wifi_is_connected(void);
 bool wifi_time_is_synchronized(void);
+bool wifi_provisioning_is_active(void);
+bool wifi_stop_for_sleep(void);
 
 bool telegram_begin(void);
 void telegram_update(bool network_ready);
 bool telegram_take_incoming_message(void);
 bool telegram_take_ota_request(void);
 bool telegram_send_affectionate_message(void);
+bool telegram_take_reply_result(t_reply_result *result);
 bool telegram_send_status(const char *text);
+bool telegram_prepare_sleep(bool require_poll);
+void telegram_cancel_sleep(void);
+uint64_t telegram_sleep_interval_us(void);
 
 void ota_begin(void);
 void ota_request(void);
 void ota_update(bool network_ready, bool application_busy);
+bool ota_sleep_ready(void);
+
+void power_update(void);
 
 void firmware_health_validate(bool local_initialization_succeeded);
 bool application_begin(void);

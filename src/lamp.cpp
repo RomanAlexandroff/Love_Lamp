@@ -2,28 +2,57 @@
 #include "config.h"
 
 static t_lamp_mode g_lamp_mode = lamp_mode_off;
+static uint16_t g_warm_level = 256;
+static uint16_t g_cold_level = 256;
 
-static void lamp_write_channels(bool warm, bool cold)
+static bool lamp_write_levels(uint8_t warm, uint8_t cold)
 {
-	uint8_t warm_level;
-	uint8_t cold_level;
+	bool success;
 
-	warm_level = LOW;
-	if (warm)
-		warm_level = HIGH;
-	cold_level = LOW;
-	if (cold)
-		cold_level = HIGH;
-	digitalWrite(lamp_config::warm_led_pin, warm_level);
-	digitalWrite(lamp_config::cold_led_pin, cold_level);
+	success = true;
+	if (g_warm_level != warm)
+	{
+		if (!ledcWrite(lamp_config::warm_led_pin, warm))
+		{
+			diagnostics_log(diagnostic_error, "lamp", "Warm PWM write failed");
+			success = false;
+		}
+		else
+			g_warm_level = warm;
+	}
+	if (g_cold_level != cold)
+	{
+		if (!ledcWrite(lamp_config::cold_led_pin, cold))
+		{
+			diagnostics_log(diagnostic_error, "lamp", "Cold PWM write failed");
+			success = false;
+		}
+		else
+			g_cold_level = cold;
+	}
+	return (success);
 }
 
 bool lamp_begin(void)
 {
-	pinMode(lamp_config::warm_led_pin, OUTPUT);
-	pinMode(lamp_config::cold_led_pin, OUTPUT);
-	lamp_set_mode(lamp_mode_off);
-	return (true);
+	if (!ledcAttach(lamp_config::warm_led_pin,
+			lamp_config::led_pwm_frequency_hz,
+			lamp_config::led_pwm_resolution_bits))
+	{
+		diagnostics_log(diagnostic_error, "lamp", "Warm PWM setup failed");
+		return (false);
+	}
+	if (!ledcAttach(lamp_config::cold_led_pin,
+			lamp_config::led_pwm_frequency_hz,
+			lamp_config::led_pwm_resolution_bits))
+	{
+		diagnostics_log(diagnostic_error, "lamp", "Cold PWM setup failed");
+		if (!ledcDetach(lamp_config::warm_led_pin))
+			diagnostics_log(diagnostic_error, "lamp", "PWM cleanup failed");
+		return (false);
+	}
+	g_lamp_mode = lamp_mode_off;
+	return (lamp_write_levels(0, 0));
 }
 
 void lamp_set_mode(t_lamp_mode mode)
@@ -32,18 +61,18 @@ void lamp_set_mode(t_lamp_mode mode)
 	switch (g_lamp_mode)
 	{
 	case lamp_mode_warm:
-		lamp_write_channels(true, false);
+		lamp_write_levels(255, 0);
 		break;
 	case lamp_mode_cold:
-		lamp_write_channels(false, true);
+		lamp_write_levels(0, 255);
 		break;
 	case lamp_mode_mixed:
-		lamp_write_channels(true, true);
+		lamp_write_levels(255, 255);
 		break;
 	case lamp_mode_off:
 	default:
 		g_lamp_mode = lamp_mode_off;
-		lamp_write_channels(false, false);
+		lamp_write_levels(0, 0);
 		break;
 	}
 }
@@ -53,7 +82,7 @@ t_lamp_mode lamp_get_mode(void)
 	return (g_lamp_mode);
 }
 
-void lamp_set_communication_light(bool illuminated)
+void lamp_set_animation_levels(uint8_t warm, uint8_t cold)
 {
-	lamp_write_channels(illuminated, illuminated);
+	lamp_write_levels(warm, cold);
 }

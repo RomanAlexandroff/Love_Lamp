@@ -16,13 +16,6 @@ void battery_begin(void)
 	adc_oneshot_chan_cfg_t channel_config;
 	esp_err_t result;
 
-	if (!lamp_config::battery_sense_connected)
-	{
-		diagnostics_log(diagnostic_warning,
-			"battery",
-			"Battery ADC not connected; provisioning is inhibited");
-		return;
-	}
 	memset(&unit_config, 0, sizeof(unit_config));
 	unit_config.unit_id = ADC_UNIT_1;
 	result = adc_oneshot_new_unit(&unit_config, &g_battery_adc);

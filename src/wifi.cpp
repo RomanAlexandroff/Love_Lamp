@@ -337,3 +337,18 @@ bool wifi_time_is_synchronized(void)
 {
 	return (time(nullptr) >= 1'700'000'000);
 }
+
+bool wifi_provisioning_is_active(void)
+{
+	return (portal_active);
+}
+
+bool wifi_stop_for_sleep(void)
+{
+	if (!WiFi.mode(WIFI_OFF))
+	{
+		diagnostics_log(diagnostic_error, "wifi", "Could not stop Wi-Fi");
+		return (false);
+	}
+	return (true);
+}
