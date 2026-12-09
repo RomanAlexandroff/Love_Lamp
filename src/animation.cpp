@@ -16,6 +16,8 @@ static t_animation_state g_animation = {};
 static bool g_feedback_active = false;
 static t_reply_result g_feedback_result = reply_result_sent;
 static uint32_t g_feedback_started_at = 0;
+static bool g_provisioning_feedback_active = false;
+static uint32_t g_provisioning_feedback_started_at = 0;
 static bool g_color_running = false;
 static uint32_t g_color_started_at = 0;
 static uint32_t g_color_duration_ms = 0;
@@ -103,6 +105,7 @@ static void animation_update_from_elapsed_time(uint32_t elapsed_ms)
 void animation_begin(void)
 {
 	g_feedback_active = false;
+	g_provisioning_feedback_active = false;
 	g_color_running = false;
 	g_color_warm = 0;
 	g_color_cold = 0;
@@ -152,6 +155,9 @@ void animation_update(void)
 	uint32_t position_ms;
 	uint32_t elapsed_ms;
 
+	if (g_provisioning_feedback_active &&
+		millis() - g_provisioning_feedback_started_at >= 400)
+		g_provisioning_feedback_active = false;
 	if (g_feedback_active &&
 		((g_feedback_result == reply_result_sent &&
 				millis() - g_feedback_started_at >= 2000) ||
@@ -228,15 +234,29 @@ void animation_start_feedback(t_reply_result result)
 	g_color_cold = 0;
 }
 
+void animation_start_provisioning_feedback(void)
+{
+	g_provisioning_feedback_started_at = millis();
+	g_provisioning_feedback_active = true;
+}
+
 bool animation_feedback_is_active(void)
 {
-	return (g_feedback_active);
+	return (g_feedback_active || g_provisioning_feedback_active);
 }
 
 bool animation_get_levels(uint8_t *warm, uint8_t *cold)
 {
 	uint32_t phase;
 
+	if (g_provisioning_feedback_active)
+	{
+		*warm = 0;
+		*cold = 0;
+		if ((millis() - g_provisioning_feedback_started_at) % 200 < 100)
+			*cold = 255;
+		return (true);
+	}
 	if (g_feedback_active)
 	{
 		*warm = 0;

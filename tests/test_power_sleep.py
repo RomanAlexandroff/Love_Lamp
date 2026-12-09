@@ -42,7 +42,7 @@ const char *esp_err_to_name(int);
 #include "esp_sleep.h"
 
 SerialType Serial;
-static uint32_t now = 35000;
+static uint32_t now = 1000;
 static bool lit = false, animation = false, pressed = false, portal = false;
 static bool feedback = false;
 static bool ota_ready = true, telegram_ready = true, network = true;
@@ -81,6 +81,7 @@ int main()
     ota_ready = false; power_update(); ota_ready = true;
     telegram_ready = false; power_update(); telegram_ready = true;
     assert(sleep_calls == 0 && touch_calls == 0);
+    now += 35000;
     network = false; power_update();
     assert(sleep_calls == 0);
     network = true;

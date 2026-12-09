@@ -14,6 +14,14 @@
 
 namespace
 {
+enum e_reply_request
+{
+	reply_request_affectionate = 1,
+	reply_request_acknowledgement
+};
+
+constexpr char animation_acknowledgement[] =
+	"Your sign of affection has been noticed";
 constexpr const char *affectionate_messages[] = {
 	"Myslím na tebe, lásko.",
 	"Posílám ti pusu do Říma.",
@@ -85,12 +93,15 @@ bool telegram_initialized = false;
 uint32_t last_poll_at = 0;
 uint32_t next_initial_poll_at = 0;
 uint32_t next_reply_attempt_at = 0;
+uint32_t next_acknowledgement_attempt_at = 0;
 uint8_t initial_replies_waiting = 0;
 
 bool telegram_poll_updates(bool discard_pending);
 bool telegram_enqueue_affectionate_reply(void);
 void telegram_post_reply_result(t_reply_result result);
 bool telegram_send_pending_reply(void);
+void telegram_handle_reply_request(uint8_t request);
+bool telegram_send_pending_acknowledgement(void);
 bool telegram_make_request(
 	const String &method, const String &body, String *response);
 String telegram_encode_url(const String &value);
@@ -107,17 +118,7 @@ void telegram_worker(void *context)
 		if (!telegram_initialized && settings_has_telegram_credentials())
 			telegram_initialized = true;
 		while (xQueueReceive(reply_queue, &request, 0) == pdTRUE)
-		{
-			if (!telegram_enqueue_affectionate_reply())
-				telegram_post_reply_result(reply_result_failed);
-			else if (!wifi_ready || !telegram_initialized)
-				telegram_post_reply_result(reply_result_failed);
-			else
-			{
-				initial_replies_waiting++;
-				next_reply_attempt_at = millis();
-			}
-		}
+			telegram_handle_reply_request(request);
 		if (!wifi_ready || !telegram_initialized)
 		{
 			while (initial_replies_waiting > 0)
@@ -128,6 +129,14 @@ void telegram_worker(void *context)
 		}
 		if (wifi_ready && telegram_initialized)
 		{
+			if (settings_pending_acknowledgements() > 0 &&
+				static_cast<int32_t>(
+					millis() - next_acknowledgement_attempt_at) >= 0)
+			{
+				next_acknowledgement_attempt_at = millis() + 30'000;
+				if (telegram_send_pending_acknowledgement())
+					next_acknowledgement_attempt_at = millis();
+			}
 			if (!settings_pending_reply().isEmpty() &&
 				static_cast<int32_t>(millis() - next_reply_attempt_at) >= 0)
 			{
@@ -177,6 +186,50 @@ void telegram_worker(void *context)
 		xSemaphoreGive(worker_mutex);
 		vTaskDelay(pdMS_TO_TICKS(100));
 	}
+}
+
+void telegram_handle_reply_request(uint8_t request)
+{
+	if (request == reply_request_acknowledgement)
+	{
+		if (!settings_add_acknowledgement())
+			diagnostics_log(diagnostic_error,
+				"telegram",
+				"Could not persist animation acknowledgement");
+		else
+			next_acknowledgement_attempt_at = millis();
+		return;
+	}
+	if (request != reply_request_affectionate)
+	{
+		diagnostics_log(diagnostic_error, "telegram", "Unknown reply request");
+		return;
+	}
+	if (!telegram_enqueue_affectionate_reply())
+		telegram_post_reply_result(reply_result_failed);
+	else if (!wifi_ready || !telegram_initialized)
+		telegram_post_reply_result(reply_result_failed);
+	else
+	{
+		initial_replies_waiting++;
+		next_reply_attempt_at = millis();
+	}
+}
+
+bool telegram_send_pending_acknowledgement(void)
+{
+	if (!telegram_send_status(animation_acknowledgement))
+		return (false);
+	if (!settings_remove_acknowledgement())
+	{
+		diagnostics_log(diagnostic_error,
+			"telegram",
+			"Could not clear animation acknowledgement");
+		return (false);
+	}
+	diagnostics_log(
+		diagnostic_info, "telegram", "Animation acknowledgement sent");
+	return (true);
 }
 
 bool telegram_enqueue_affectionate_reply(void)
@@ -471,6 +524,7 @@ bool telegram_begin(void)
 	last_poll_at = millis() - lamp_config::telegram_poll_interval_ms;
 	next_initial_poll_at = millis();
 	next_reply_attempt_at = millis();
+	next_acknowledgement_attempt_at = millis();
 	created =
 		xTaskCreate(telegram_worker, "telegram", 10'240, nullptr, 1, nullptr);
 	if (created != pdPASS)
@@ -516,12 +570,28 @@ bool telegram_send_affectionate_message(void)
 {
 	uint8_t request;
 
-	request = 1;
+	request = reply_request_affectionate;
 	if (reply_queue == nullptr ||
 		xQueueSend(reply_queue, &request, 0) != pdTRUE)
 	{
 		diagnostics_log(
 			diagnostic_error, "telegram", "Could not queue affectionate reply");
+		return (false);
+	}
+	return (true);
+}
+
+bool telegram_send_animation_acknowledgement(void)
+{
+	uint8_t request;
+
+	request = reply_request_acknowledgement;
+	if (reply_queue == nullptr ||
+		xQueueSend(reply_queue, &request, 0) != pdTRUE)
+	{
+		diagnostics_log(diagnostic_error,
+			"telegram",
+			"Could not queue animation acknowledgement");
 		return (false);
 	}
 	return (true);
@@ -569,6 +639,10 @@ bool telegram_prepare_sleep(bool require_poll)
 		return (false);
 	if ((require_poll && settings_has_telegram_credentials() &&
 			!poll_attempted) ||
+		(wifi_ready && telegram_initialized &&
+			settings_pending_acknowledgements() > 0 &&
+			static_cast<int32_t>(
+				millis() - next_acknowledgement_attempt_at) >= 0) ||
 		uxQueueMessagesWaiting(incoming_queue) != 0 ||
 		uxQueueMessagesWaiting(reply_queue) != 0 ||
 		uxQueueMessagesWaiting(reply_result_queue) != 0 ||

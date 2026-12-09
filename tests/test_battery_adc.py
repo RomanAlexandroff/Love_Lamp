@@ -50,6 +50,7 @@ int adc_oneshot_read(void *, adc_channel_t, int *);
             (path / "test.cpp").write_text("""
 #include <cassert>
 #include "firmware.h"
+#include "config.h"
 #include "esp_adc/adc_oneshot.h"
 
 static uint32_t now = 0;
@@ -72,7 +73,8 @@ int main()
     battery_begin();
     assert(!battery_provisioning_power_available());
     for (int i = 0; i < 5; i++) sample();
-    assert(!battery_provisioning_power_available());
+    assert(battery_provisioning_power_available() ==
+        (799 >= lamp_config::provisioning_min_battery_raw));
     for (int i = 0; i < 4; i++) sample();
     reading = 804;
     sample();

@@ -53,14 +53,25 @@ been electrically validated. In [`src/config.h`](src/config.h), D0/D1/D4 are
 provisional GPIO choices for warm LED, cold LED, and touch respectively. Verify
 the LED PCB connections, MOSFET gate levels/current, the original touch IC
 isolation, and touch-sensor signal polarity before connecting the controller.
-The current touch threshold and 1500 ms long-touch threshold also require
+The current touch threshold and 900 ms long-touch threshold also require
 measurement on the assembled lamp.
+
+For a standalone XIAO test, connect a touch electrode to D4. Touch gestures
+are reported on Serial; short touches also report the selected lamp mode.
+D0 and D1 drive the lamp channels, not the XIAO's onboard LED.
+The startup touch baseline and activation threshold are logged for calibration.
+For touch troubleshooting, `touch_debug_logging` in `src/config.h` enables
+raw readings, the current baseline and threshold, and the detected state every
+250 ms while awake. It is currently enabled; set it to `false` after testing.
+Start the lamp without touching the electrode, then record several seconds
+untouched, during a five-second hold, and after release. These logs are not
+continuous during deep sleep.
 
 Battery monitoring uses the sign's five-sample, 12-bit ADC approach, at
 100 ms intervals and 12 dB attenuation. ADC1 channel 5 is XIAO D5 (GPIO6);
-its averaged raw count must be at least 800 for provisioning. This is a raw
-count, not millivolts or a percentage, and must be calibrated for the sensing
-circuit. The XIAO ESP32-S3 BAT pad is not internally connected to this ADC.
+its averaged raw count is not millivolts or a percentage, and must be
+calibrated for the sensing circuit. Battery readings do not gate provisioning.
+The XIAO ESP32-S3 BAT pad is not internally connected to this ADC.
 An unconnected D5 can float and produce a misleading reading; a 4.2 V battery
 must not be connected directly to a GPIO. The XIAO's onboard charger must not
 be used in parallel with the lamp's existing charger.
@@ -75,32 +86,38 @@ RTC memory across deep sleep.
 
 Touch wake reuses the saved untouched baseline and treats a wake-triggering
 touch as already pressed. Its duration includes Arduino startup time, but not
-the entire ROM/bootloader wake time. Consequently the 1500 ms boundary and
+the entire ROM/bootloader wake time. Consequently the gesture boundaries and
 wake sensitivity must be measured and calibrated on the assembled device.
 
 ## First-time setup
 
-Provisioning eligibility is retained in NVS when there are no Wi-Fi
-credentials, or after three confirmed access-point association/authentication
-failures. A timeout after association (for example, IP configuration failure),
-Internet, DNS, and Telegram API failures do not count as association failures.
-The setup AP is only started when five ADC readings average at least 800.
-Without a valid battery sensing circuit this reading is not a battery level.
-The portal
-accepts Wi-Fi credentials, a dedicated Telegram bot token, and the permitted
-chat ID. Its WPA2 password is generated on-device, persisted in NVS, and
-printed to the local serial log when the portal starts; record it during
-commissioning and keep the log private. Do not add real credentials to the
-repository.
+Hold the touch surface for at least five seconds in any lamp mode to open
+the **White Love Lamp** Wi-Fi network. Two fast cold-light flashes confirm
+that it started. Connect without a password; only one device can connect at
+a time. If the setup page does not open automatically, visit `http://192.168.4.1/`.
+The portal accepts Wi-Fi credentials, a dedicated Telegram bot token, and the
+permitted chat ID. Select **Save and exit** or **Cancel** to close it. It also
+closes if no device connects within two minutes, or when the connected device
+disconnects. Provisioning never starts automatically and does not depend on
+the battery reading.
+
+The setup network is open and unencrypted. Anyone nearby can connect first and
+access the portal or observe credentials entered there; use it in a trusted
+place and do not add real credentials to the repository.
 
 After provisioning, a Telegram `message` from the configured chat starts the
 light cycle. A short touch cancels it; a long touch cancels it and attempts to
-send a randomly selected Czech affectionate reply. During each one-minute
+send a randomly selected Czech affectionate reply. A short touch also queues
+"Your sign of affection has been noticed" for the configured Telegram chat.
+If offline, the confirmation is retained and retried when connectivity returns.
+During each one-minute
 illuminated phase, both channels smoothly vary in brightness and color mix
 using randomized 2-8 second transitions. Each phase is followed by two minutes
 of darkness; the cycle ends after 12 hours or a touch.
 
-A successfully sent reply produces two warm brightness pulses. An offline or
+A long touch released before five seconds retains the reply behavior; a
+five-second hold opens provisioning without sending a reply or changing the
+lamp mode. A successfully sent reply produces two warm brightness pulses. An offline or
 failed initial attempt produces three brief cold pulses; retry failures do not
 repeat the warning. A queued reply that is eventually sent produces the
 success animation. The preceding lamp mode or incoming animation resumes

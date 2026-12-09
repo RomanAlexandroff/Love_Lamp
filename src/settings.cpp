@@ -15,6 +15,13 @@ namespace
 
 	Preferences g_preferences;
 	bool g_settings_ready = false;
+
+	String settings_optional_string(const char *key)
+	{
+		if (!g_settings_ready || !g_preferences.isKey(key))
+			return ("");
+		return (g_preferences.getString(key, ""));
+	}
 } // namespace
 
 bool settings_begin(void)
@@ -30,30 +37,22 @@ bool settings_begin(void)
 
 String settings_wifi_ssid(void)
 {
-	if (!g_settings_ready)
-		return ("");
-	return (g_preferences.getString(ssid_key, ""));
+	return (settings_optional_string(ssid_key));
 }
 
 String settings_wifi_password(void)
 {
-	if (!g_settings_ready)
-		return ("");
-	return (g_preferences.getString(password_key, ""));
+	return (settings_optional_string(password_key));
 }
 
 String settings_telegram_token(void)
 {
-	if (!g_settings_ready)
-		return ("");
-	return (g_preferences.getString(token_key, ""));
+	return (settings_optional_string(token_key));
 }
 
 String settings_telegram_chat_id(void)
 {
-	if (!g_settings_ready)
-		return ("");
-	return (g_preferences.getString(chat_key, ""));
+	return (settings_optional_string(chat_key));
 }
 
 uint32_t settings_last_telegram_update_id(void)
@@ -127,9 +126,7 @@ void settings_set_provisioning_eligible(bool eligible)
 
 String settings_pending_reply(void)
 {
-	if (!g_settings_ready)
-		return ("");
-	return (g_preferences.getString("tg_reply", ""));
+	return (settings_optional_string("tg_reply"));
 }
 
 bool settings_append_pending_reply(const char *reply)
@@ -138,7 +135,7 @@ bool settings_append_pending_reply(const char *reply)
 
 	if (!g_settings_ready || reply == nullptr || reply[0] == '\0')
 		return (false);
-	queued = g_preferences.getString("tg_reply", "");
+	queued = settings_optional_string("tg_reply");
 	if (!queued.isEmpty())
 		queued += '\n';
 	queued += reply;
@@ -153,6 +150,37 @@ void settings_clear_pending_reply(void)
 		g_preferences.remove("tg_reply");
 }
 
+uint32_t settings_pending_acknowledgements(void)
+{
+	if (!g_settings_ready || !g_preferences.isKey("tg_ack"))
+		return (0);
+	return (g_preferences.getUInt("tg_ack", 0));
+}
+
+bool settings_add_acknowledgement(void)
+{
+	uint32_t count;
+
+	if (!g_settings_ready)
+		return (false);
+	count = settings_pending_acknowledgements();
+	if (count == UINT32_MAX)
+		return (false);
+	return (g_preferences.putUInt("tg_ack", count + 1) > 0);
+}
+
+bool settings_remove_acknowledgement(void)
+{
+	uint32_t count;
+
+	if (!g_settings_ready)
+		return (false);
+	count = settings_pending_acknowledgements();
+	if (count == 0)
+		return (false);
+	return (g_preferences.putUInt("tg_ack", count - 1) > 0);
+}
+
 String settings_provisioning_password(void)
 {
 	String password;
@@ -160,7 +188,7 @@ String settings_provisioning_password(void)
 
 	if (!g_settings_ready)
 		return ("");
-	password = g_preferences.getString("ap_password", "");
+	password = settings_optional_string("ap_password");
 	if (password.length() >= 8)
 		return (password);
 	password.reserve(12);

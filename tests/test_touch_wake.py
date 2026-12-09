@@ -25,7 +25,6 @@ class String {};
 constexpr uint8_t D0 = 1, D1 = 2, D4 = 5;
 uint32_t millis();
 void delay(uint32_t);
-uint32_t touchRead(uint8_t);
 int digitalPinToTouchChannel(uint8_t);
 """)
             (path / "hal" / "adc_types.h").write_text("""
@@ -50,28 +49,63 @@ const char *esp_err_to_name(esp_err_t);
 #include <cstdint>
 #include "esp_sleep.h"
 enum touch_pad_t { TOUCH_PAD_MAX = 15 };
+enum touch_fsm_mode_t { TOUCH_FSM_MODE_TIMER };
+esp_err_t touch_pad_init();
+esp_err_t touch_pad_deinit();
+esp_err_t touch_pad_config(touch_pad_t);
+esp_err_t touch_pad_set_fsm_mode(touch_fsm_mode_t);
+esp_err_t touch_pad_fsm_start();
+esp_err_t touch_pad_read_raw_data(touch_pad_t, uint32_t *);
 esp_err_t touch_pad_sleep_channel_enable(touch_pad_t, bool);
 esp_err_t touch_pad_sleep_set_threshold(touch_pad_t, uint32_t);
 """)
             (path / "test.cpp").write_text("""
 #include <cassert>
+#include <cstdarg>
+#include <cstring>
 #include "touch.cpp"
 
 static uint32_t now = 0;
 static uint32_t value = 1000;
 static uint32_t wake_threshold = 0;
+static bool read_fails = false;
+static bool init_fails = false;
+static int debug_logs = 0;
+static unsigned long debug_raw = 0, debug_baseline = 0, debug_threshold = 0;
+static unsigned int debug_active = 0;
 static esp_sleep_wakeup_cause_t cause = ESP_SLEEP_WAKEUP_UNDEFINED;
 uint32_t millis() { return now; }
 void delay(uint32_t ms) { now += ms; }
-uint32_t touchRead(uint8_t) { return value; }
 int digitalPinToTouchChannel(uint8_t) { return 5; }
+int touch_pad_init() { return init_fails ? 1 : ESP_OK; }
+int touch_pad_deinit() { return ESP_OK; }
+int touch_pad_config(touch_pad_t) { return ESP_OK; }
+int touch_pad_set_fsm_mode(touch_fsm_mode_t) { return ESP_OK; }
+int touch_pad_fsm_start() { return ESP_OK; }
+int touch_pad_read_raw_data(touch_pad_t, uint32_t *reading)
+{
+    if (read_fails) return 1;
+    *reading = value;
+    return ESP_OK;
+}
 esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return cause; }
 int esp_sleep_enable_touchpad_wakeup() { return ESP_OK; }
 int touch_pad_sleep_channel_enable(touch_pad_t, bool) { return ESP_OK; }
 int touch_pad_sleep_set_threshold(touch_pad_t, uint32_t threshold)
 { wake_threshold = threshold; return ESP_OK; }
 const char *esp_err_to_name(int) { return "error"; }
-void diagnostics_log(t_diagnostic_level, const char *, const char *, ...) {}
+void diagnostics_log(t_diagnostic_level, const char *, const char *format, ...)
+{
+    if (std::strncmp(format, "Raw:", 4) != 0) return;
+    va_list args;
+    va_start(args, format);
+    debug_raw = va_arg(args, unsigned long);
+    debug_baseline = va_arg(args, unsigned long);
+    debug_threshold = va_arg(args, unsigned long);
+    debug_active = va_arg(args, unsigned int);
+    va_end(args);
+    debug_logs++;
+}
 
 void reboot()
 {
@@ -80,6 +114,7 @@ void reboot()
     g_touch_last_poll_at = 0;
     g_touch_released_at = 0;
     g_touch_pressed = false;
+    g_touch_provisioning_reported = false;
     g_touch_initialized = false;
     now = 400;
     cause = ESP_SLEEP_WAKEUP_TOUCHPAD;
@@ -87,25 +122,82 @@ void reboot()
 
 int main()
 {
+    init_fails = true;
+    assert(!touch_begin());
+    init_fails = false;
     assert(touch_begin());
+    now += 250;
+    value = 1100;
+    assert(touch_poll() == touch_event_none);
+    value = 1000;
+    now += 15;
+    assert(touch_poll() == touch_event_short);
+    now += 60;
+    value = 1100;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::long_touch_duration_ms;
+    value = 1000;
+    assert(touch_poll() == touch_event_long);
+    now += 60;
+    value = 1100;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::provisioning_touch_duration_ms - 1;
+    value = 1000;
+    assert(touch_poll() == touch_event_long);
+    now += 60;
+    value = 1100;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::provisioning_touch_duration_ms;
+    assert(touch_poll() == touch_event_provisioning);
+    now += 15;
+    value = 1000;
+    assert(touch_poll() == touch_event_none);
+    read_fails = true;
+    assert(!touch_prepare_sleep());
+    assert(touch_poll() == touch_event_none);
+    read_fails = false;
     assert(touch_prepare_sleep());
     assert(wake_threshold == 60);
     reboot();
     value = 1100;
     assert(touch_begin());
     assert(touch_poll() == touch_event_none);
-    now = 1499;
+    now = 899;
     value = 1000;
     assert(touch_poll() == touch_event_short);
     reboot();
     value = 1100;
     assert(touch_begin());
     assert(touch_poll() == touch_event_none);
-    now = 1500;
+    now = 900;
     value = 1000;
     assert(touch_poll() == touch_event_long);
+    now = 960;
+    value = 1100;
+    assert(touch_poll() == touch_event_none);
+    now = 1050;
+    value = 1000;
+    assert(touch_poll() == touch_event_short);
     value = 1100;
     assert(!touch_prepare_sleep());
+    reboot();
+    value = 1100;
+    assert(touch_begin());
+    now = 4999;
+    assert(touch_poll() == touch_event_none);
+    now = 5014;
+    assert(touch_poll() == touch_event_provisioning);
+    now = 5030;
+    assert(touch_poll() == touch_event_none);
+    now = 5046;
+    value = 1000;
+    assert(touch_poll() == touch_event_none);
+    reboot();
+    value = 1100;
+    assert(touch_begin());
+    now = 5000;
+    value = 1000;
+    assert(touch_poll() == touch_event_provisioning);
 }
 """)
             subprocess.run(

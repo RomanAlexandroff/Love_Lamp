@@ -3,6 +3,7 @@
 #include <DNSServer.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <atomic>
 #include <time.h>
 
 #include "config.h"
@@ -18,22 +19,37 @@ volatile bool ap_association_established = false;
 volatile uint8_t association_failure_reason = 0;
 bool portal_active = false;
 bool time_sync_started = false;
+std::atomic<bool> portal_events_enabled(false);
+std::atomic<bool> portal_client_connected(false);
+std::atomic<bool> portal_client_disconnected(false);
+uint32_t portal_started_at = 0;
+uint32_t portal_exit_requested_at = 0;
+bool portal_exit_requested = false;
+bool portal_reconnect = false;
 
 void wifi_handle_event(arduino_event_id_t event, arduino_event_info_t info);
 void wifi_start_association(void);
 void wifi_handle_association_failure(void);
 bool wifi_association_failure_was_reported(void);
-void wifi_update_provisioning_eligibility(void);
-void wifi_start_provisioning_portal(void);
+bool wifi_start_provisioning_portal(void);
 void wifi_stop_provisioning_portal(void);
 void wifi_handle_portal_root(void);
 void wifi_handle_portal_save(void);
+void wifi_handle_portal_cancel(void);
+bool wifi_portal_request_allowed(void);
 String wifi_provisioning_page(const String &status);
 
 void wifi_handle_event(arduino_event_id_t event, arduino_event_info_t info)
 {
 	uint8_t reason;
 
+	if (portal_events_enabled.load())
+	{
+		if (event == ARDUINO_EVENT_WIFI_AP_STACONNECTED)
+			portal_client_connected.store(true);
+		else if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED)
+			portal_client_disconnected.store(true);
+	}
 	if (event == ARDUINO_EVENT_WIFI_STA_CONNECTED)
 	{
 		ap_association_established = true;
@@ -89,11 +105,6 @@ void wifi_handle_association_failure(void)
 	association_pending = false;
 	failures = min<uint8_t>(settings_wifi_association_failures() + 1, 255);
 	settings_set_wifi_association_failures(failures);
-	if (failures >= 3)
-	{
-		settings_set_provisioning_eligible(true);
-	}
-
 	diagnostics_log(diagnostic_warning,
 		"wifi",
 		"Configured access-point association failed");
@@ -105,55 +116,48 @@ bool wifi_association_failure_was_reported(void)
 	return (association_failure_reason != 0);
 }
 
-void wifi_update_provisioning_eligibility(void)
+bool wifi_start_provisioning_portal(void)
 {
-	if (!settings_has_wifi_credentials() ||
-		settings_wifi_association_failures() >= 3)
-	{
-		settings_set_provisioning_eligible(true);
-	}
-}
-
-void wifi_start_provisioning_portal(void)
-{
-	String ap_name;
-	String ap_password;
-
-	if (portal_active || !battery_provisioning_power_available())
-	{
-		return;
-	}
-
-	ap_name = lamp_config::provisioning_ap_prefix;
-	ap_name += String(static_cast<uint32_t>(ESP.getEfuseMac()), HEX);
-	ap_password = settings_provisioning_password();
-	if (ap_password.length() < 8)
+	if (portal_active)
+		return (false);
+	if (!WiFi.mode(WIFI_AP_STA))
 	{
 		diagnostics_log(diagnostic_error,
 			"provisioning",
-			"Could not load a setup access-point password");
-		return;
+			"Could not enable setup access-point mode");
+		return (false);
 	}
-	WiFi.mode(WIFI_AP_STA);
-	if (!WiFi.softAP(ap_name.c_str(), ap_password.c_str()))
+	portal_client_connected.store(false);
+	portal_client_disconnected.store(false);
+	portal_events_enabled.store(true);
+	if (!WiFi.softAP(lamp_config::provisioning_ap_name, nullptr, 1, 0, 1))
 	{
+		portal_events_enabled.store(false);
 		diagnostics_log(diagnostic_error,
 			"provisioning",
 			"Could not start setup access point");
-		return;
+		if (!WiFi.mode(WIFI_STA))
+			diagnostics_log(diagnostic_error, "wifi", "Could not restore Wi-Fi");
+		return (false);
 	}
-
-	dns_server.start(53, "*", WiFi.softAPIP());
-	portal_server.on("/", HTTP_GET, []() { wifi_handle_portal_root(); });
-	portal_server.on("/save", HTTP_POST, []() { wifi_handle_portal_save(); });
-	portal_server.onNotFound([]() { wifi_handle_portal_root(); });
-	portal_server.begin();
 	portal_active = true;
+	if (!dns_server.start(53, "*", WiFi.softAPIP()))
+	{
+		diagnostics_log(diagnostic_error,
+			"provisioning",
+			"Could not start setup DNS server");
+		wifi_stop_provisioning_portal();
+		return (false);
+	}
+	portal_server.begin();
+	portal_started_at = millis();
+	portal_exit_requested = false;
+	portal_reconnect = false;
 	diagnostics_log(diagnostic_info,
 		"provisioning",
-		"Setup portal started. SSID: %s, password: %s",
-		ap_name.c_str(),
-		ap_password.c_str());
+		"Open setup portal started. SSID: %s",
+		lamp_config::provisioning_ap_name);
+	return (true);
 }
 
 void wifi_stop_provisioning_portal(void)
@@ -162,16 +166,31 @@ void wifi_stop_provisioning_portal(void)
 	{
 		return;
 	}
+	portal_events_enabled.store(false);
 	portal_server.stop();
 	dns_server.stop();
-	WiFi.softAPdisconnect(true);
+	if (!WiFi.softAPdisconnect(true))
+		diagnostics_log(
+			diagnostic_error, "provisioning", "Could not stop setup AP");
 	portal_active = false;
-	WiFi.mode(WIFI_STA);
+	if (!WiFi.mode(WIFI_STA))
+		diagnostics_log(diagnostic_error, "wifi", "Could not restore Wi-Fi");
+	diagnostics_log(diagnostic_info, "provisioning", "Setup portal stopped");
 }
 
 void wifi_handle_portal_root(void)
 {
+	if (!wifi_portal_request_allowed())
+		return;
 	portal_server.send(200, "text/html", wifi_provisioning_page(""));
+}
+
+bool wifi_portal_request_allowed(void)
+{
+	if (portal_server.client().localIP() == WiFi.softAPIP())
+		return (true);
+	portal_server.send(403, "text/plain", "Connect to the setup Wi-Fi.");
+	return (false);
 }
 
 void wifi_handle_portal_save(void)
@@ -182,6 +201,8 @@ void wifi_handle_portal_save(void)
 	String chat_id;
 	bool saved;
 
+	if (!wifi_portal_request_allowed())
+		return;
 	ssid = portal_server.arg("ssid");
 	password = portal_server.arg("wifi_password");
 	token = portal_server.arg("telegram_token");
@@ -197,14 +218,23 @@ void wifi_handle_portal_save(void)
 	}
 
 	settings_set_wifi_association_failures(0);
-	settings_set_provisioning_eligible(false);
 	portal_server.send(200,
 		"text/html",
 		"<!doctype html><html><body>Saved. The lamp is "
 		"reconnecting.</body></html>");
-	wifi_stop_provisioning_portal();
-	next_association_attempt_at = millis();
-	wifi_start_association();
+	portal_exit_requested = true;
+	portal_exit_requested_at = millis();
+	portal_reconnect = true;
+}
+
+void wifi_handle_portal_cancel(void)
+{
+	if (!wifi_portal_request_allowed())
+		return;
+	portal_server.send(
+		200, "text/html", "<!doctype html><html><body>Cancelled.</body></html>");
+	portal_exit_requested = true;
+	portal_exit_requested_at = millis();
 }
 
 String wifi_provisioning_page(const String &status)
@@ -226,7 +256,9 @@ String wifi_provisioning_page(const String &status)
 			"type='password' required></label><br>"
 			"<label>Telegram chat ID <input name='telegram_chat' "
 			"required></label><br>"
-			"<button type='submit'>Save</button></form></html>";
+			"<button type='submit'>Save and exit</button></form>"
+			"<form method='post' action='/cancel'>"
+			"<button type='submit'>Cancel</button></form></html>";
 	return (page);
 }
 } // namespace
@@ -239,8 +271,11 @@ bool wifi_begin(void)
 	WiFi.setAutoReconnect(false);
 	WiFi.mode(WIFI_STA);
 	WiFi.setSleep(true);
-	wifi_update_provisioning_eligibility();
-
+	portal_server.on("/", HTTP_GET, []() { wifi_handle_portal_root(); });
+	portal_server.on("/save", HTTP_POST, []() { wifi_handle_portal_save(); });
+	portal_server.on(
+		"/cancel", HTTP_POST, []() { wifi_handle_portal_cancel(); });
+	portal_server.onNotFound([]() { wifi_handle_portal_root(); });
 	if (settings_has_wifi_credentials())
 	{
 		wifi_start_association();
@@ -256,8 +291,26 @@ void wifi_update(void)
 {
 	if (portal_active)
 	{
-		dns_server.processNextRequest();
-		portal_server.handleClient();
+		if ((portal_exit_requested &&
+				millis() - portal_exit_requested_at >= 250) ||
+			(!portal_exit_requested &&
+				(portal_client_disconnected.load() ||
+					(!portal_client_connected.load() &&
+						millis() - portal_started_at >=
+							lamp_config::provisioning_timeout_ms))))
+		{
+			wifi_stop_provisioning_portal();
+			if (portal_reconnect)
+			{
+				next_association_attempt_at = millis();
+				wifi_start_association();
+			}
+		}
+		else if (!portal_exit_requested)
+		{
+			dns_server.processNextRequest();
+			portal_server.handleClient();
+		}
 	}
 
 	if (WiFi.status() == WL_CONNECTED)
@@ -266,7 +319,6 @@ void wifi_update(void)
 		{
 			association_pending = false;
 			settings_set_wifi_association_failures(0);
-			settings_set_provisioning_eligible(false);
 			time_sync_started = false;
 			diagnostics_log(diagnostic_info,
 				"wifi",
@@ -313,19 +365,17 @@ void wifi_update(void)
 		}
 	}
 
-	wifi_update_provisioning_eligibility();
-	if (settings_provisioning_eligible() &&
-		battery_provisioning_power_available())
-	{
-		wifi_start_provisioning_portal();
-	}
-
 	if (!association_pending && settings_has_wifi_credentials() &&
 		!portal_active &&
 		static_cast<int32_t>(millis() - next_association_attempt_at) >= 0)
 	{
 		wifi_start_association();
 	}
+}
+
+bool wifi_start_provisioning(void)
+{
+	return (wifi_start_provisioning_portal());
 }
 
 bool wifi_is_connected(void)

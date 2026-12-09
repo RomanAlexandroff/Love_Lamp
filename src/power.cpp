@@ -7,11 +7,17 @@ void power_update(void)
 	bool network_ready;
 	esp_err_t result;
 
-	if (millis() < lamp_config::sleep_idle_delay_ms ||
-		lamp_get_mode() != lamp_mode_off || animation_is_active() ||
+	static uint32_t idle_since = 0;
+
+	if (lamp_get_mode() != lamp_mode_off || animation_is_active() ||
 		animation_feedback_is_active() ||
 		touch_is_pressed() || wifi_provisioning_is_active() ||
 		!ota_sleep_ready())
+	{
+		idle_since = millis();
+		return;
+	}
+	if (millis() - idle_since < lamp_config::sleep_idle_delay_ms)
 		return;
 	network_ready = wifi_is_connected() && wifi_time_is_synchronized();
 	if (!network_ready && millis() < lamp_config::sleep_network_timeout_ms)

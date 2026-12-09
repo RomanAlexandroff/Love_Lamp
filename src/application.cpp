@@ -34,8 +34,20 @@ bool application_begin(void)
 
 static void application_handle_touch(t_touch_event event)
 {
+	static const char *mode_names[] = {"off", "warm", "cold", "mixed"};
 	uint8_t next_mode;
 
+	if (event == touch_event_provisioning)
+	{
+		diagnostics_log(diagnostic_info, "touch", "Provisioning hold detected");
+		if (wifi_start_provisioning())
+			animation_start_provisioning_feedback();
+		return;
+	}
+	if (event == touch_event_long)
+		diagnostics_log(diagnostic_info, "touch", "Long touch detected");
+	else
+		diagnostics_log(diagnostic_info, "touch", "Short touch detected");
 	if (animation_is_active())
 	{
 		animation_cancel();
@@ -44,6 +56,8 @@ static void application_handle_touch(t_touch_event event)
 			if (!telegram_send_affectionate_message())
 				animation_start_feedback(reply_result_failed);
 		}
+		else if (event == touch_event_short)
+			telegram_send_animation_acknowledgement();
 		return;
 	}
 	if (event == touch_event_long)
@@ -56,6 +70,10 @@ static void application_handle_touch(t_touch_event event)
 		(static_cast<uint8_t>(lamp_mode_mixed) + 1);
 	lamp_set_mode(static_cast<t_lamp_mode>(next_mode));
 	settings_set_lamp_mode(next_mode);
+	diagnostics_log(diagnostic_info,
+		"lamp",
+		"Mode: %s",
+		mode_names[next_mode]);
 }
 
 static void application_apply_lamp_state(void)

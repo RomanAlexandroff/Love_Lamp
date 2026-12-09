@@ -22,7 +22,8 @@ typedef enum e_touch_event
 {
 	touch_event_none,
 	touch_event_short,
-	touch_event_long
+	touch_event_long,
+	touch_event_provisioning
 } t_touch_event;
 
 typedef enum e_reply_result
@@ -50,6 +51,9 @@ void settings_set_provisioning_eligible(bool eligible);
 String settings_pending_reply(void);
 bool settings_append_pending_reply(const char *reply);
 void settings_clear_pending_reply(void);
+uint32_t settings_pending_acknowledgements(void);
+bool settings_add_acknowledgement(void);
+bool settings_remove_acknowledgement(void);
 String settings_provisioning_password(void);
 bool settings_communication_active(void);
 uint64_t settings_communication_started_at_epoch(void);
@@ -79,6 +83,7 @@ void animation_update(void);
 bool animation_is_active(void);
 bool animation_is_illuminated(void);
 void animation_start_feedback(t_reply_result result);
+void animation_start_provisioning_feedback(void);
 bool animation_feedback_is_active(void);
 bool animation_get_levels(uint8_t *warm, uint8_t *cold);
 
@@ -90,6 +95,7 @@ bool touch_is_pressed(void);
 
 bool wifi_begin(void);
 void wifi_update(void);
+bool wifi_start_provisioning(void);
 bool wifi_is_connected(void);
 bool wifi_time_is_synchronized(void);
 bool wifi_provisioning_is_active(void);
@@ -100,6 +106,7 @@ void telegram_update(bool network_ready);
 bool telegram_take_incoming_message(void);
 bool telegram_take_ota_request(void);
 bool telegram_send_affectionate_message(void);
+bool telegram_send_animation_acknowledgement(void);
 bool telegram_take_reply_result(t_reply_result *result);
 bool telegram_send_status(const char *text);
 bool telegram_prepare_sleep(bool require_poll);
