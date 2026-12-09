@@ -10,8 +10,10 @@ static uint32_t g_touch_long_duration = lamp_config::long_touch_duration_ms;
 static uint32_t g_touch_pressed_at = 0;
 static uint32_t g_touch_last_poll_at = 0;
 static uint32_t g_touch_released_at = 0;
+static uint32_t g_touch_release_started_at = 0;
 static uint32_t g_touch_debug_logged_at = 0;
 static bool g_touch_pressed = false;
+static bool g_touch_release_pending = false;
 static bool g_touch_provisioning_reported = false;
 static bool g_touch_initialized = false;
 static touch_pad_t g_touch_pad;
@@ -106,6 +108,7 @@ bool touch_begin(void)
 
 	if (!touch_driver_begin())
 		return (false);
+	g_touch_release_pending = false;
 	g_touch_sensitivity = settings_touch_sensitivity();
 	g_touch_long_duration = settings_long_touch_duration();
 	wakeup = esp_sleep_get_wakeup_cause();
@@ -197,6 +200,7 @@ t_touch_event touch_poll(void)
 		{
 			g_touch_pressed = true;
 			g_touch_pressed_at = millis();
+			g_touch_release_pending = false;
 			g_touch_provisioning_reported = false;
 		}
 		return (touch_event_none);
@@ -204,6 +208,7 @@ t_touch_event touch_poll(void)
 
 	if (touched)
 	{
+		g_touch_release_pending = false;
 		if (!g_touch_provisioning_reported &&
 			millis() - g_touch_pressed_at >=
 				lamp_config::provisioning_touch_duration_ms)
@@ -214,9 +219,20 @@ t_touch_event touch_poll(void)
 		return (touch_event_none);
 	}
 
-	duration = millis() - g_touch_pressed_at;
+	if (!g_touch_release_pending)
+	{
+		g_touch_release_started_at = millis();
+		g_touch_release_pending = true;
+		return (touch_event_none);
+	}
+	if (millis() - g_touch_release_started_at <
+		lamp_config::touch_release_debounce_ms)
+		return (touch_event_none);
+
+	duration = g_touch_release_started_at - g_touch_pressed_at;
 	g_touch_pressed = false;
-	g_touch_released_at = millis();
+	g_touch_release_pending = false;
+	g_touch_released_at = g_touch_release_started_at;
 	if (g_touch_provisioning_reported)
 		return (touch_event_none);
 	if (duration >= lamp_config::provisioning_touch_duration_ms)

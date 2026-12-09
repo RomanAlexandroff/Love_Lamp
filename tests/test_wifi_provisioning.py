@@ -35,7 +35,7 @@ constexpr uint8_t D0 = 1, D1 = 2, D4 = 5;
 """)
             (path / "hal" / "adc_types.h").write_text("""
 #pragma once
-enum adc_channel_t { ADC_CHANNEL_5 = 5 };
+enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
 """)
             (path / "WiFi.h").write_text("""
 #pragma once
@@ -178,11 +178,14 @@ int main()
     assert(portal_server.status == 403 && current_sensitivity == 100);
     portal_server.current_client.address = 1;
     portal_server.handlers["/"]();
-    assert(portal_server.body.find("Save and exit") != std::string::npos);
-    assert(portal_server.body.find("Cancel") != std::string::npos);
+    assert(portal_server.body.find("Uložit a ukončit") != std::string::npos);
+    assert(portal_server.body.find("Zrušit") != std::string::npos);
+    assert(portal_server.body.find("Pokročilé nastavení") != std::string::npos);
+    assert(portal_server.body.find("The Love Lamp. Developed by Roman Alexandrov")
+        != std::string::npos);
     assert(portal_server.body.find("value='100'") != std::string::npos);
     assert(portal_server.body.find("Save brightness") == std::string::npos);
-    assert(portal_server.body.find("Restore default") != std::string::npos);
+    assert(portal_server.body.find("Obnovit výchozí") != std::string::npos);
     assert(portal_server.body.find("name='long_touch'") != std::string::npos);
     assert(portal_server.body.find("action='/brightness'") == std::string::npos);
     const char *invalid[] = {"", "-1", "101", "1.5", "50x", "1000"};

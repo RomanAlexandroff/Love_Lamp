@@ -35,7 +35,7 @@ uint32_t esp_random();
 """)
             (path / "hal" / "adc_types.h").write_text("""
 #pragma once
-enum adc_channel_t { ADC_CHANNEL_5 = 5 };
+enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
 """)
             (path / "ArduinoJson.h").write_text("""
 #pragma once

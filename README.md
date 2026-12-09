@@ -101,7 +101,10 @@ the **White Love Lamp** Wi-Fi network. Two fast cold-light flashes confirm
 that it started. Connect without a password; only one device can connect at
 a time. If the setup page does not open automatically, visit `http://192.168.4.1/`.
 The portal accepts Wi-Fi credentials, a dedicated Telegram bot token, and the
-permitted chat ID. Select **Save and exit** or **Cancel** to close it. It also
+permitted chat ID. The page is in Czech, has a light, responsive layout, and
+shows only the Wi-Fi name and password and the brightness slider by default;
+all other settings are under **Pokročilé nastavení** (Advanced settings).
+Select **Uložit a ukončit** (Save and exit) or **Zrušit** (Cancel) to close it. It also
 closes if no device connects within two minutes, or when the connected device
 disconnects. Provisioning never starts automatically and does not depend on
 the battery reading.
@@ -115,7 +118,8 @@ Wi-Fi password cannot be cleared by leaving the field blank.
 The touch sensitivity slider ranges from 50% to 150%, with the original 6%
 baseline threshold (minimum 40 raw counts) at 100%. Higher sensitivity lowers
 the threshold. **Apply** temporarily tests a setting while the portal remains
-open; **Restore default** moves the slider to 100%. **Save and exit** persists
+open; **Obnovit výchozí** (Restore default) moves the slider to 100%.
+**Uložit a ukončit** persists
 the slider and the long-touch duration (100-4999 ms). Cancel, disconnect, or
 timeout discards an unsaved sensitivity test. A fixed calibration does not
 guarantee identical behavior when grounding, charging, or surroundings change;

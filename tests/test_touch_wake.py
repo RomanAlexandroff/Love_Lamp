@@ -29,7 +29,7 @@ int digitalPinToTouchChannel(uint8_t);
 """)
             (path / "hal" / "adc_types.h").write_text("""
 #pragma once
-enum adc_channel_t { ADC_CHANNEL_5 = 5 };
+enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
 """)
             (path / "esp_sleep.h").write_text("""
 #pragma once
@@ -151,20 +151,42 @@ int main()
     now += 250;
     value = 1100;
     assert(touch_poll() == touch_event_none);
+
+    // A brief sensor dropout during one physical touch must not end it.
     value = 1000;
     now += 15;
-    assert(touch_poll() == touch_event_short);
-    now += 60;
+    assert(touch_poll() == touch_event_none);
+    assert(touch_is_pressed());
+    now += 15;
     value = 1100;
+    assert(touch_poll() == touch_event_none);
+    assert(touch_is_pressed() && !g_touch_release_pending);
+    value = 1000;
+    now += 15;
+    assert(touch_poll() == touch_event_none);
+    assert(touch_is_pressed() && !touch_prepare_sleep());
+    now += lamp_config::touch_release_debounce_ms;
+    assert(touch_poll() == touch_event_short);
+    assert(!touch_is_pressed());
+    now += 60;
+    assert(touch_poll() == touch_event_none);
+
+    // Long-touch duration ends at the first release sample.
+    value = 1100;
+    now += 60;
     assert(touch_poll() == touch_event_none);
     now += lamp_config::long_touch_duration_ms;
     value = 1000;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_release_debounce_ms;
     assert(touch_poll() == touch_event_long);
     now += 60;
     value = 1100;
     assert(touch_poll() == touch_event_none);
     now += lamp_config::provisioning_touch_duration_ms - 1;
     value = 1000;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_release_debounce_ms;
     assert(touch_poll() == touch_event_long);
     now += 60;
     value = 1100;
@@ -173,6 +195,8 @@ int main()
     assert(touch_poll() == touch_event_provisioning);
     now += 15;
     value = 1000;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_release_debounce_ms;
     assert(touch_poll() == touch_event_none);
     read_fails = true;
     assert(!touch_prepare_sleep());
@@ -187,6 +211,8 @@ int main()
     assert(touch_poll() == touch_event_none);
     now = 899;
     value = 1000;
+    assert(touch_poll() == touch_event_none);
+    now = 959;
     assert(touch_poll() == touch_event_short);
     reboot();
     value = 1100;
@@ -194,12 +220,16 @@ int main()
     assert(touch_poll() == touch_event_none);
     now = 900;
     value = 1000;
-    assert(touch_poll() == touch_event_long);
+    assert(touch_poll() == touch_event_none);
     now = 960;
+    assert(touch_poll() == touch_event_long);
+    now = 975;
     value = 1100;
     assert(touch_poll() == touch_event_none);
     now = 1050;
     value = 1000;
+    assert(touch_poll() == touch_event_none);
+    now = 1110;
     assert(touch_poll() == touch_event_short);
     value = 1100;
     assert(!touch_prepare_sleep());
@@ -220,6 +250,8 @@ int main()
     assert(touch_begin());
     now = 5000;
     value = 1000;
+    assert(touch_poll() == touch_event_none);
+    now = 5060;
     assert(touch_poll() == touch_event_provisioning);
     cause = ESP_SLEEP_WAKEUP_UNDEFINED;
     sensitivity = 150;
@@ -237,12 +269,16 @@ int main()
     assert(touch_poll() == touch_event_none);
     now += 1000;
     value = 1000;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_release_debounce_ms;
     assert(touch_poll() == touch_event_short);
     now += 60;
     value = 1100;
     assert(touch_poll() == touch_event_none);
     now += 1200;
     value = 1000;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_release_debounce_ms;
     assert(touch_poll() == touch_event_long);
 }
 """)

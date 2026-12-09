@@ -40,6 +40,39 @@ void wifi_handle_touch_preview(void);
 bool wifi_portal_request_allowed(void);
 bool wifi_parse_number(const String &value, uint32_t *number);
 String wifi_provisioning_page(const String &status);
+String wifi_message_page(const char *message);
+
+const char portal_style[] =
+	"<style>"
+	"*{box-sizing:border-box}"
+	"body{margin:0;padding:16px;font-family:-apple-system,'Segoe UI',Roboto,"
+	"Arial,sans-serif;background:#f4f6fb;color:#2b3040}"
+	".card{max-width:480px;margin:0 auto;background:#fff;border-radius:16px;"
+	"padding:24px;box-shadow:0 2px 12px rgba(30,40,80,.08)}"
+	"h1{margin:0 0 4px;font-size:1.5rem;text-align:center}"
+	".hint{margin:0 0 20px;text-align:center;color:#6b7285;font-size:.9rem}"
+	".status{padding:10px 12px;margin-bottom:16px;border-radius:8px;"
+	"background:#fdecec;color:#a02020;font-size:.9rem}"
+	"label{display:block;margin:14px 0 6px;font-weight:600;font-size:.95rem}"
+	"input[type=text],input[type=password],input[type=number]{width:100%;"
+	"padding:10px 12px;font-size:1rem;border:1px solid #d3d8e4;"
+	"border-radius:8px;background:#fafbfd;color:inherit}"
+	"input:focus{outline:2px solid #ff8fa8;border-color:#ff8fa8}"
+	"input[type=range]{width:100%;accent-color:#e6456b}"
+	"details{margin-top:20px;border:1px solid #e3e7f0;border-radius:10px;"
+	"padding:0 14px 14px}"
+	"summary{cursor:pointer;padding:14px 0 2px;font-weight:600;color:#4a5068}"
+	"button{font:inherit;cursor:pointer;border-radius:8px;border:0;"
+	"padding:11px 16px}"
+	".primary{width:100%;margin-top:22px;background:#e6456b;color:#fff;"
+	"font-weight:600}"
+	".secondary{background:#eceff6;color:#2b3040}"
+	".row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}"
+	".small{margin:8px 0 0;font-size:.85rem;color:#6b7285}"
+	".cancel{width:100%;margin-top:10px;background:transparent;color:#6b7285}"
+	".footer{margin:20px 0 0;text-align:center;font-size:.7rem;"
+	"color:#b5bac6}"
+	"</style>";
 
 void wifi_handle_event(arduino_event_id_t event, arduino_event_info_t info)
 {
@@ -185,14 +218,17 @@ void wifi_handle_portal_root(void)
 {
 	if (!wifi_portal_request_allowed())
 		return;
-	portal_server.send(200, "text/html", wifi_provisioning_page(""));
+	portal_server.send(
+		200, "text/html; charset=utf-8", wifi_provisioning_page(""));
 }
 
 bool wifi_portal_request_allowed(void)
 {
 	if (portal_server.client().localIP() == WiFi.softAPIP())
 		return (true);
-	portal_server.send(403, "text/plain", "Connect to the setup Wi-Fi.");
+	portal_server.send(403,
+		"text/plain; charset=utf-8",
+		"Připojte se k nastavovací Wi-Fi síti.");
 	return (false);
 }
 
@@ -217,8 +253,9 @@ void wifi_handle_portal_save(void)
 		duration < lamp_config::long_touch_min_ms ||
 		duration >= lamp_config::provisioning_touch_duration_ms)
 	{
-		portal_server.send(
-			400, "text/html", wifi_provisioning_page("Invalid setting."));
+		portal_server.send(400,
+			"text/html; charset=utf-8",
+			wifi_provisioning_page("Neplatné nastavení."));
 		return;
 	}
 	ssid = portal_server.arg("ssid");
@@ -237,9 +274,9 @@ void wifi_handle_portal_save(void)
 			!settings_set_long_touch_duration(duration)))
 	{
 		portal_server.send(500,
-			"text/html",
-			wifi_provisioning_page(
-				"Save failed. Some settings may have been saved; retry."));
+			"text/html; charset=utf-8",
+			wifi_provisioning_page("Uložení se nezdařilo. Některá nastavení "
+								   "mohla být uložena, zkuste to znovu."));
 		return;
 	}
 	touch_set_sensitivity(sensitivity);
@@ -248,7 +285,7 @@ void wifi_handle_portal_save(void)
 	if (portal_reconnect)
 		settings_set_wifi_association_failures(0);
 	portal_server.send(
-		200, "text/html", "<!doctype html><html><body>Saved.</body></html>");
+		200, "text/html; charset=utf-8", wifi_message_page("Uloženo."));
 	portal_exit_requested = true;
 	portal_exit_requested_at = millis();
 }
@@ -258,7 +295,7 @@ void wifi_handle_portal_cancel(void)
 	if (!wifi_portal_request_allowed())
 		return;
 	portal_server.send(
-		200, "text/html", "<!doctype html><html><body>Cancelled.</body></html>");
+		200, "text/html; charset=utf-8", wifi_message_page("Zrušeno."));
 	portal_exit_requested = true;
 	portal_exit_requested_at = millis();
 }
@@ -272,10 +309,13 @@ void wifi_handle_touch_preview(void)
 	if (!wifi_parse_number(portal_server.arg("sensitivity"), &sensitivity) ||
 		!touch_set_sensitivity(sensitivity))
 	{
-		portal_server.send(400, "text/plain", "Invalid sensitivity.");
+		portal_server.send(
+			400, "text/plain; charset=utf-8", "Neplatná citlivost.");
 		return;
 	}
-	portal_server.send(200, "text/plain", "Applied for testing; save to keep.");
+	portal_server.send(200,
+		"text/plain; charset=utf-8",
+		"Použito pro vyzkoušení; uložením ji zachováte.");
 }
 
 bool wifi_parse_number(const String &value, uint32_t *number)
@@ -300,56 +340,87 @@ String wifi_provisioning_page(const String &status)
 {
 	String page;
 
-	page = "<!doctype html><html><meta name='viewport' "
-		   "content='width=device-width'>"
-		   "<title>Affection Lamp setup</title><h1>Affection Lamp setup</h1>";
+	page = "<!doctype html><html lang='cs'><head><meta charset='utf-8'>"
+		   "<meta name='viewport' content='width=device-width,"
+		   "initial-scale=1'><title>Nastavení lampy</title>";
+	page += portal_style;
+	page += "</head><body><div class='card'><h1>Nastavení lampy</h1>"
+			"<p class='hint'>Prázdná pole ponechají uložené hodnoty.</p>";
 	if (!status.isEmpty())
 	{
-		page += "<p>" + status + "</p>";
+		page += "<div class='status'>" + status + "</div>";
 	}
-	page += "<p>Leave credential fields blank to keep their saved values.</p>"
-			"<form method='post' action='/save'>"
-			"<label for='brightness'>Brightness: "
+	page += "<form method='post' action='/save'>"
+			"<label for='ssid'>Název Wi-Fi sítě</label>"
+			"<input id='ssid' name='ssid' type='text' "
+			"autocapitalize='none' autocomplete='off'>"
+			"<label for='wifi_password'>Heslo k Wi-Fi</label>"
+			"<input id='wifi_password' name='wifi_password' type='password' "
+			"autocomplete='off'>"
+			"<label for='brightness'>Jas: "
 			"<span id='brightness-value'>";
 	page += String(lamp_get_brightness());
-	page += "%</span></label><br>"
+	page += "%</span></label>"
 			"<input id='brightness' name='brightness' type='range' "
 			"min='0' max='100' step='1' value='";
 	page += String(lamp_get_brightness());
 	page += "' oninput=\"document.getElementById('brightness-value')"
-			".textContent=this.value+'%'\"><br>"
-			"<label for='sensitivity'>Touch sensitivity: "
+			".textContent=this.value+'%'\">"
+			"<details><summary>Pokročilé nastavení</summary>"
+			"<label for='sensitivity'>Citlivost dotyku: "
 			"<span id='sensitivity-value'>";
 	page += String(touch_get_sensitivity());
-	page += "%</span></label><br>"
+	page += "%</span></label>"
 			"<input id='sensitivity' name='sensitivity' type='range' "
 			"min='50' max='150' step='1' value='";
 	page += String(touch_get_sensitivity());
 	page += "' oninput=\"document.getElementById('sensitivity-value')"
-			".textContent=this.value+'%'\"><br>"
-			"<button type='button' onclick=\"let s=document.getElementById("
-			"'sensitivity');s.value=100;s.oninput()\">Restore default</button>"
-			"<button type='button' onclick=\"fetch('/touch-preview',{"
+			".textContent=this.value+'%'\">"
+			"<div class='row'>"
+			"<button type='button' class='secondary' "
+			"onclick=\"let s=document.getElementById("
+			"'sensitivity');s.value=100;s.oninput()\">Obnovit výchozí</button>"
+			"<button type='button' class='secondary' "
+			"onclick=\"fetch('/touch-preview',{"
 			"method:'POST',headers:{'Content-Type':"
 			"'application/x-www-form-urlencoded'},body:'sensitivity='+"
 			"document.getElementById('sensitivity').value}).then(async r=>{"
 			"let t=await r.text();document.getElementById('touch-result')"
 			".textContent=t}).catch(()=>{document.getElementById("
-			"'touch-result').textContent='Apply failed.'})\">Apply</button>"
-			"<p id='touch-result'>Apply tests temporarily; Save keeps it.</p>"
-			"<label>Long touch duration (ms) <input name='long_touch' "
+			"'touch-result').textContent='Použití se nezdařilo.'})\">"
+			"Použít</button></div>"
+			"<p class='small' id='touch-result'>Použít slouží k vyzkoušení; "
+			"uložením se citlivost zachová.</p>"
+			"<label for='long_touch'>Délka dlouhého dotyku (ms)</label>"
+			"<input id='long_touch' name='long_touch' "
 			"type='number' min='100' max='4999' required value='";
 	page += String(settings_long_touch_duration());
-	page += "'></label><br>"
-			"<label>Wi-Fi name <input name='ssid'></label><br>"
-			"<label>Wi-Fi password <input name='wifi_password' "
-			"type='password'></label><br>"
-			"<label>Telegram bot token <input name='telegram_token' "
-			"type='password'></label><br>"
-			"<label>Telegram chat ID <input name='telegram_chat'></label><br>"
-			"<button type='submit'>Save and exit</button></form>"
-			"<form method='post' action='/cancel'>"
-			"<button type='submit'>Cancel</button></form></html>";
+	page += "'>"
+			"<label for='telegram_token'>Token Telegram bota</label>"
+			"<input id='telegram_token' name='telegram_token' "
+			"type='password' autocomplete='off'>"
+			"<label for='telegram_chat'>ID chatu Telegramu</label>"
+			"<input id='telegram_chat' name='telegram_chat' type='text' "
+			"autocomplete='off'></details>"
+			"<button type='submit' class='primary'>Uložit a ukončit</button>"
+			"</form><form method='post' action='/cancel'>"
+			"<button type='submit' class='cancel'>Zrušit</button></form>"
+			"<p class='footer'>The Love Lamp. Developed by Roman Alexandrov"
+			"</p></div></body></html>";
+	return (page);
+}
+
+String wifi_message_page(const char *message)
+{
+	String page;
+
+	page = "<!doctype html><html lang='cs'><head><meta charset='utf-8'>"
+		   "<meta name='viewport' content='width=device-width,"
+		   "initial-scale=1'><title>Nastavení lampy</title>";
+	page += portal_style;
+	page += "</head><body><div class='card'><h1>";
+	page += message;
+	page += "</h1></div></body></html>";
 	return (page);
 }
 } // namespace

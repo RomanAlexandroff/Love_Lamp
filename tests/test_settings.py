@@ -30,7 +30,7 @@ constexpr uint8_t D0 = 1, D1 = 2, D4 = 5;
 """)
             (path / "hal" / "adc_types.h").write_text("""
 #pragma once
-enum adc_channel_t { ADC_CHANNEL_5 = 5 };
+enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
 """)
             (path / "Preferences.h").write_text("""
 #pragma once
