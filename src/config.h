@@ -5,7 +5,7 @@
 
 namespace lamp_config
 {
-	constexpr char firmware_version[] = "0.1.2";
+	constexpr char firmware_version[] = "0.1.3";
 	constexpr char device_id[] = "xiao-esp32s3";
 	constexpr char ota_manifest_url[] =
 		"https://raw.githubusercontent.com/RomanAlexandroff/Love_Lamp/main/ota/"
@@ -17,7 +17,7 @@ namespace lamp_config
 	constexpr uint32_t	led_pwm_frequency_hz = 5000;
 	constexpr uint8_t 	led_pwm_resolution_bits = 8;
 
-	constexpr adc_channel_t	battery_adc_channel = ADC_CHANNEL_0;
+	constexpr adc_channel_t	battery_adc_channel = ADC_CHANNEL_5;
 	constexpr uint16_t 		provisioning_min_battery_raw = 0;
 	constexpr uint8_t 		battery_samples = 5;
 	constexpr uint32_t 		battery_sample_interval_ms = 100;

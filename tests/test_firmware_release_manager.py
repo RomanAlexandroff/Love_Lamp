@@ -54,10 +54,10 @@ class PublishManifestTests(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
 
-    def test_publishes_verified_asset_without_enabling_updates(self):
+    def test_publishes_and_enables_verified_asset(self):
         manager.publish_manifest(self.info, "v0.2.0")
         entry = json.loads(self.manifest.read_text())["devices"]["xiao-esp32s3"]
-        self.assertFalse(entry["enabled"])
+        self.assertTrue(entry["enabled"])
         self.assertEqual(entry["version"], "0.2.0")
         self.assertEqual(entry["size"], len(self.data))
         self.assertEqual(entry["sha256"], self.metadata["SHA-256"])

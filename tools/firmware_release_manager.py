@@ -99,6 +99,7 @@ def publish_manifest(info_path, release_tag):
     entry = manifest["devices"][device]
     if version_parts(info["SOFTWARE_VERSION"]) <= version_parts(entry["version"]):
         fail("Release version must be newer than the manifest version")
+    entry["enabled"] = True
     entry["version"] = info["SOFTWARE_VERSION"]
     entry["url"] = (
         f"https://github.com/{REPO}/releases/download/"
@@ -110,23 +111,32 @@ def publish_manifest(info_path, release_tag):
     MANIFEST.write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-    print(f"Updated {MANIFEST}; enabled remains {entry['enabled']}.")
-    print("Review and commit the manifest before the lamp can see it.")
+    print(f"Updated and enabled {MANIFEST}.")
+
+
+def changed_paths():
+    lines = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=ROOT, check=True, text=True, capture_output=True).stdout.splitlines()
+    return [line[3:].split(" -> ")[-1].strip('"') for line in lines]
 
 
 def release():
-    if command("git", "status", "--porcelain", "--untracked-files=normal", capture=True):
-        fail("Commit all changes before releasing")
     if command("git", "branch", "--show-current", capture=True) != "main":
         fail("Release from the main branch")
+    foreign = [path for path in changed_paths()
+               if not path.startswith("src/") and path != "ota/manifest.json"]
+    if foreign:
+        fail("Commit or discard changes outside src/ first: " + ", ".join(foreign))
     origin = origin_repository(command("git", "remote", "get-url", "origin", capture=True))
     if origin.lower() != REPO.lower():
         fail(f"origin must point to {REPO}")
     command("git", "fetch", "--quiet", "origin")
-    head = command("git", "rev-parse", "HEAD", capture=True)
-    remote = command("git", "rev-parse", "refs/remotes/origin/main", capture=True)
-    if head != remote:
-        fail("Push main to origin before releasing")
+    behind = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", "refs/remotes/origin/main", "HEAD"],
+        cwd=ROOT)
+    if behind.returncode != 0:
+        fail("Pull origin/main before releasing")
     device = source_value("device_id")
     version = source_value("firmware_version")
     version_parts(version)
@@ -176,10 +186,19 @@ def release():
     validate_info(info, tag)
     info_path = BUILD / "release-info.json"
     info_path.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    command("git", "add", "-A", "src", "ota/manifest.json")
+    if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT).returncode:
+        command("git", "commit", "-m", f"Release {tag}")
+    command("git", "push", "origin", "main")
+    head = command("git", "rev-parse", "HEAD", capture=True)
     command("gh", "release", "create", tag, str(asset_path), str(info_path),
             "--repo", REPO, "--target", head, "--title", f"Love Lamp {version}",
             "--notes", f"Love Lamp firmware {version}.")
-    print("Release published. Review the manifest update pull request.")
+    publish_manifest(info_path, tag)
+    command("git", "add", "ota/manifest.json")
+    command("git", "commit", "-m", f"Update OTA manifest for {tag}")
+    command("git", "push", "origin", "main")
+    print(f"Release {tag} published and enabled. Send /ota to the lamp.")
 
 
 def main():

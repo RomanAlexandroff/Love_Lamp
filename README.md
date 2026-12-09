@@ -9,7 +9,7 @@ Wi-Fi setup, and GitHub-hosted OTA updates.
 - [`src/`](src) contains all firmware source files; it intentionally has no
   source subdirectories.
 - [`ota/manifest.json`](ota/manifest.json) is this repository's public OTA
-  manifest. Updates are disabled until a release asset has been published.
+  manifest, updated automatically by `make release`.
 - `src/src.ino` is the Arduino sketch entry point.
 
 Project-owned identifiers and source filenames use `snake_case`; Arduino and
@@ -175,10 +175,9 @@ interval cannot be known without an external clock source.
 
 OTA checks the repository manifest and requires an HTTPS URL, exact image size,
 SHA-256 match, and sufficient inactive-slot space before installation. The
-manifest currently has `enabled: false`; it must remain disabled until a
-firmware release asset has been published and its version, URL, byte size, and
-SHA-256 digest are filled in. Use a monotonically increasing `major.minor.patch`
-version in [`src/config.h`](src/config.h) and the manifest. The bootloader marks
+manifest is written only by `make release`, so its version, URL, byte size, and
+SHA-256 digest always describe the same published image. Use a monotonically
+increasing `major.minor.patch` version in [`src/config.h`](src/config.h). The bootloader marks
 the new app pending verification; local configuration, touch, and LED startup
 must pass before the firmware calls `esp_ota_mark_app_valid_cancel_rollback()`.
 Wi-Fi and Telegram availability are intentionally not part of this health
@@ -189,20 +188,21 @@ core does not auto-confirm the image before these local checks run.
 ### Firmware Release Manager
 
 Install `git`, `gh`, Python 3, Arduino CLI and the build dependencies above;
-authenticate `gh` for `RomanAlexandroff/Love_Lamp`. Commit and push a clean
-`main` branch after increasing `firmware_version` above the manifest version.
-Run `make release` and confirm the summary. It builds the XIAO sketch and
-publishes the firmware and its SHA-256 metadata to this repository's releases.
-It does not inspect Wi-Fi credentials. Existing release tags are not replaced.
+authenticate `gh` for `RomanAlexandroff/Love_Lamp`. To release:
 
-The release workflow downloads and verifies the asset against its metadata,
-then opens a manifest pull request for review. GitHub Actions must be allowed
-to create pull requests in the repository settings. The workflow preserves
-`enabled`, so explicitly enable the intended entry in the reviewed PR when
-ready. If Actions cannot open a PR, run `make publish-manifest` locally using
-the release metadata and firmware in `build/firmware-release`, then review,
-enable, commit, and push the manifest yourself. Publishing a release alone
-does not enable updates.
+1. Increase `firmware_version` in [`src/config.h`](src/config.h) above the
+   manifest version.
+2. Run `make release` on `main` and confirm the summary.
+3. Send `/ota` to the lamp.
+
+`make release` builds the XIAO sketch, commits your `src/` changes as
+`Release vX.Y.Z`, pushes them, publishes the GitHub release with the firmware
+and its SHA-256 metadata, then verifies the asset, updates and enables the
+manifest, and commits and pushes it. It refuses to run with changes outside
+`src/`, off `main`, behind `origin/main`, or if the tag already exists. It does
+not inspect Wi-Fi credentials, and existing release tags are not replaced.
+`make publish-manifest` remains only for manual recovery from
+`build/firmware-release`.
 
 Before delivery, test an OTA update and a deliberately unhealthy test image on
 the actual XIAO board. Confirm the previous slot is selected automatically
