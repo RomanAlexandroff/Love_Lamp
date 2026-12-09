@@ -5,7 +5,7 @@
 
 namespace lamp_config
 {
-	constexpr char firmware_version[] = "0.1.5";
+	constexpr char firmware_version[] = "0.1.6";
 	constexpr char device_id[] = "xiao-esp32s3";
 	constexpr char ota_manifest_url[] =
 		"https://raw.githubusercontent.com/RomanAlexandroff/Love_Lamp/main/ota/"
@@ -16,6 +16,11 @@ namespace lamp_config
 	constexpr uint8_t 	touch_pin = D4;
 	constexpr uint32_t	led_pwm_frequency_hz = 5000;
 	constexpr uint8_t 	led_pwm_resolution_bits = 8;
+	constexpr bool		power_manual_frequency_enabled = true;
+	constexpr bool		power_lit_deep_sleep_enabled = true;
+	constexpr bool		power_lit_light_sleep_enabled = true;
+	constexpr uint32_t	power_idle_cpu_mhz = 10;
+	constexpr uint32_t	power_network_cpu_mhz = 160;
 
 	constexpr adc_channel_t	battery_adc_channel = ADC_CHANNEL_5;
 	constexpr uint16_t 		provisioning_min_battery_raw = 0;
@@ -46,7 +51,7 @@ namespace lamp_config
 	constexpr uint32_t 	communication_on_duration_ms = 60'000;
 	constexpr uint32_t 	communication_off_duration_ms = 120'000;
 	constexpr uint32_t 	communication_timeout_ms = 12UL * 60UL * 60UL * 1000UL;
-	constexpr uint8_t 	animation_count = 13;
+	constexpr uint8_t 	animation_count = 12;
 
 	constexpr uint32_t 	sleep_idle_delay_ms = 35'000;
 	constexpr uint32_t 	sleep_network_timeout_ms = 60'000;

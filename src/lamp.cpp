@@ -1,10 +1,35 @@
 #include "firmware.h"
+#include <driver/ledc.h>
+#include <driver/rtc_io.h>
+#include <esp_sleep.h>
 #include "config.h"
 
 static t_lamp_mode g_lamp_mode = lamp_mode_off;
 static uint8_t g_brightness = 100;
 static uint16_t g_warm_level = 256;
 static uint16_t g_cold_level = 256;
+RTC_DATA_ATTR static bool g_lit_sleep_held = false;
+static bool g_lit_sleep_wakeup = false;
+
+static bool lamp_write_channel(ledc_channel_t channel, uint8_t level)
+{
+	uint32_t duty;
+	esp_err_t result;
+
+	duty = level;
+	if (level == 255)
+		duty = 256;
+	result = ledc_set_duty(LEDC_LOW_SPEED_MODE, channel, duty);
+	if (result == ESP_OK)
+		result = ledc_update_duty(LEDC_LOW_SPEED_MODE, channel);
+	if (result != ESP_OK)
+	{
+		diagnostics_log(diagnostic_error, "lamp", "PWM write failed: %s",
+			esp_err_to_name(result));
+		return (false);
+	}
+	return (true);
+}
 
 static bool lamp_write_levels(uint8_t warm, uint8_t cold)
 {
@@ -15,7 +40,7 @@ static bool lamp_write_levels(uint8_t warm, uint8_t cold)
 	success = true;
 	if (g_warm_level != warm)
 	{
-		if (!ledcWrite(lamp_config::warm_led_pin, warm))
+		if (!lamp_write_channel(LEDC_CHANNEL_0, warm))
 		{
 			diagnostics_log(diagnostic_error, "lamp", "Warm PWM write failed");
 			success = false;
@@ -25,7 +50,7 @@ static bool lamp_write_levels(uint8_t warm, uint8_t cold)
 	}
 	if (g_cold_level != cold)
 	{
-		if (!ledcWrite(lamp_config::cold_led_pin, cold))
+		if (!lamp_write_channel(LEDC_CHANNEL_1, cold))
 		{
 			diagnostics_log(diagnostic_error, "lamp", "Cold PWM write failed");
 			success = false;
@@ -36,49 +61,161 @@ static bool lamp_write_levels(uint8_t warm, uint8_t cold)
 	return (success);
 }
 
-bool lamp_begin(void)
-{
-	if (!ledcAttach(lamp_config::warm_led_pin,
-			lamp_config::led_pwm_frequency_hz,
-			lamp_config::led_pwm_resolution_bits))
-	{
-		diagnostics_log(diagnostic_error, "lamp", "Warm PWM setup failed");
-		return (false);
-	}
-	if (!ledcAttach(lamp_config::cold_led_pin,
-			lamp_config::led_pwm_frequency_hz,
-			lamp_config::led_pwm_resolution_bits))
-	{
-		diagnostics_log(diagnostic_error, "lamp", "Cold PWM setup failed");
-		if (!ledcDetach(lamp_config::warm_led_pin))
-			diagnostics_log(diagnostic_error, "lamp", "PWM cleanup failed");
-		return (false);
-	}
-	g_lamp_mode = lamp_mode_off;
-	g_brightness = settings_brightness();
-	return (lamp_write_levels(0, 0));
-}
-
-void lamp_set_mode(t_lamp_mode mode)
+static bool lamp_apply_mode(t_lamp_mode mode)
 {
 	g_lamp_mode = mode;
 	switch (g_lamp_mode)
 	{
 	case lamp_mode_warm:
-		lamp_write_levels(255, 0);
-		break;
+		return (lamp_write_levels(255, 0));
 	case lamp_mode_cold:
-		lamp_write_levels(0, 255);
-		break;
+		return (lamp_write_levels(0, 255));
 	case lamp_mode_mixed:
-		lamp_write_levels(255, 255);
-		break;
+		return (lamp_write_levels(255, 255));
 	case lamp_mode_off:
 	default:
 		g_lamp_mode = lamp_mode_off;
-		lamp_write_levels(0, 0);
-		break;
+		return (lamp_write_levels(0, 0));
 	}
+}
+
+bool lamp_begin(void)
+{
+	ledc_timer_config_t timer;
+	ledc_channel_config_t channel;
+	esp_err_t result;
+	uint8_t stored_mode;
+	bool levels_ready;
+
+	g_lit_sleep_wakeup = g_lit_sleep_held &&
+		(esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER ||
+			esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TOUCHPAD);
+	if (g_lit_sleep_held)
+	{
+		result =
+			rtc_gpio_deinit(static_cast<gpio_num_t>(lamp_config::warm_led_pin));
+		if (result == ESP_OK)
+			result = rtc_gpio_deinit(
+				static_cast<gpio_num_t>(lamp_config::cold_led_pin));
+		if (result != ESP_OK)
+		{
+			diagnostics_log(diagnostic_error, "lamp",
+				"Could not restore GPIO: %s", esp_err_to_name(result));
+			lamp_cancel_lit_deep_sleep();
+			return (false);
+		}
+	}
+	timer = {};
+	timer.speed_mode = LEDC_LOW_SPEED_MODE;
+	timer.timer_num = LEDC_TIMER_0;
+	timer.duty_resolution =
+		static_cast<ledc_timer_bit_t>(lamp_config::led_pwm_resolution_bits);
+	timer.freq_hz = lamp_config::led_pwm_frequency_hz;
+	timer.clk_cfg = LEDC_USE_RC_FAST_CLK;
+	result = ledc_timer_config(&timer);
+	channel = {};
+	channel.speed_mode = LEDC_LOW_SPEED_MODE;
+	channel.timer_sel = LEDC_TIMER_0;
+	channel.intr_type = LEDC_INTR_DISABLE;
+	channel.sleep_mode = LEDC_SLEEP_MODE_KEEP_ALIVE;
+	channel.channel = LEDC_CHANNEL_0;
+	channel.gpio_num = lamp_config::warm_led_pin;
+	if (result == ESP_OK)
+		result = ledc_channel_config(&channel);
+	channel.channel = LEDC_CHANNEL_1;
+	channel.gpio_num = lamp_config::cold_led_pin;
+	if (result == ESP_OK)
+		result = ledc_channel_config(&channel);
+	if (result != ESP_OK)
+	{
+		diagnostics_log(diagnostic_error, "lamp", "PWM setup failed: %s",
+			esp_err_to_name(result));
+		lamp_cancel_lit_deep_sleep();
+		return (false);
+	}
+	g_lamp_mode = lamp_mode_off;
+	g_brightness = settings_brightness();
+	g_warm_level = 256;
+	g_cold_level = 256;
+	stored_mode = lamp_mode_off;
+	if (g_lit_sleep_wakeup)
+	{
+		stored_mode = settings_lamp_mode();
+		if (stored_mode > lamp_mode_mixed)
+			stored_mode = lamp_mode_off;
+	}
+	levels_ready = lamp_apply_mode(static_cast<t_lamp_mode>(stored_mode));
+	lamp_cancel_lit_deep_sleep();
+	return (levels_ready && !g_lit_sleep_held);
+}
+
+static bool lamp_hold_pin(uint8_t pin, bool on)
+{
+	gpio_num_t gpio;
+	esp_err_t result;
+
+	gpio = static_cast<gpio_num_t>(pin);
+	result = rtc_gpio_init(gpio);
+	if (result == ESP_OK)
+		result = rtc_gpio_set_direction(gpio, RTC_GPIO_MODE_OUTPUT_ONLY);
+	if (result == ESP_OK)
+		result = rtc_gpio_set_level(gpio, on);
+	if (result == ESP_OK)
+		result = rtc_gpio_hold_en(gpio);
+	if (result != ESP_OK)
+	{
+		diagnostics_log(diagnostic_error, "lamp", "RTC output failed: %s",
+			esp_err_to_name(result));
+		return (false);
+	}
+	return (true);
+}
+
+bool lamp_prepare_lit_deep_sleep(void)
+{
+	t_lamp_mode mode;
+
+	mode = g_lamp_mode;
+	g_lit_sleep_held = true;
+	if (!lamp_hold_pin(lamp_config::warm_led_pin,
+			g_lamp_mode == lamp_mode_warm || g_lamp_mode == lamp_mode_mixed) ||
+		!lamp_hold_pin(lamp_config::cold_led_pin,
+			g_lamp_mode == lamp_mode_cold || g_lamp_mode == lamp_mode_mixed))
+	{
+		lamp_cancel_lit_deep_sleep();
+		if (!lamp_begin())
+			diagnostics_log(diagnostic_error, "lamp", "PWM restore failed");
+		lamp_set_mode(mode);
+		return (false);
+	}
+	return (true);
+}
+
+void lamp_cancel_lit_deep_sleep(void)
+{
+	esp_err_t warm_result;
+	esp_err_t cold_result;
+
+	if (!g_lit_sleep_held)
+		return;
+	warm_result =
+		rtc_gpio_hold_dis(static_cast<gpio_num_t>(lamp_config::warm_led_pin));
+	cold_result =
+		rtc_gpio_hold_dis(static_cast<gpio_num_t>(lamp_config::cold_led_pin));
+	if (warm_result != ESP_OK || cold_result != ESP_OK)
+		diagnostics_log(diagnostic_error, "lamp", "Could not release RTC hold");
+	else
+		g_lit_sleep_held = false;
+}
+
+bool lamp_lit_deep_sleep_wakeup(void)
+{
+	return (g_lit_sleep_wakeup);
+}
+
+void lamp_set_mode(t_lamp_mode mode)
+{
+	lamp_apply_mode(mode);
 }
 
 t_lamp_mode lamp_get_mode(void)

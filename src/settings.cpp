@@ -9,7 +9,7 @@ namespace
 	constexpr char password_key[] = "wifi_pw";
 	constexpr char token_key[] = "tg_token";
 	constexpr char chat_key[] = "tg_chat";
-	constexpr char animation_key[] = "animation_v2";
+	constexpr char animation_key[] = "animation_v3";
 	constexpr uint8_t removed_animation = 255;
 	constexpr uint8_t legacy_animations[] = {
 		0, 255, 255, 1, 255, 255, 2, 255, 3, 255,
@@ -399,6 +399,15 @@ uint8_t settings_animation(void)
 		return (0);
 	if (g_preferences.isKey(animation_key))
 		value = g_preferences.getUChar(animation_key, 0);
+	else if (g_preferences.isKey("animation_v2"))
+	{
+		value = g_preferences.getUChar("animation_v2", 0);
+		// The removed song was 11; fireworks moved from 12 to 11.
+		if (value == 11)
+			value = removed_animation;
+		else if (value == 12)
+			value = 11;
+	}
 	else if (g_preferences.isKey("animation"))
 	{
 		value = g_preferences.getUChar("animation", 0);

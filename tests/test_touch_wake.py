@@ -67,6 +67,10 @@ esp_err_t touch_pad_sleep_set_threshold(touch_pad_t, uint32_t);
 
 static uint32_t now = 0;
 static uint32_t value = 1000;
+static uint32_t release_at = 0;
+static uint32_t delay_extra = 0;
+static uint32_t stall_at = 0;
+static uint32_t stall_duration = 0;
 static uint32_t wake_threshold = 0;
 static bool read_fails = false;
 static bool init_fails = false;
@@ -78,6 +82,10 @@ static uint32_t stored_baseline = 0;
 static uint32_t sensitivity = 100;
 static uint32_t long_duration = 900;
 static bool save_baseline_ok = true;
+static bool dark_wakeup = false;
+static bool lit_wakeup = false;
+bool animation_dark_sleep_wakeup() { return dark_wakeup; }
+bool lamp_lit_deep_sleep_wakeup() { return lit_wakeup; }
 bool settings_touch_baseline(uint32_t *out)
 { if (!stored_baseline) return false; *out = stored_baseline; return true; }
 bool settings_set_touch_baseline(uint32_t baseline)
@@ -85,7 +93,19 @@ bool settings_set_touch_baseline(uint32_t baseline)
 uint32_t settings_touch_sensitivity() { return sensitivity; }
 uint32_t settings_long_touch_duration() { return long_duration; }
 uint32_t millis() { return now; }
-void delay(uint32_t ms) { now += ms; }
+void delay(uint32_t ms)
+{
+    now += ms + delay_extra;
+    delay_extra = 0;
+    if (stall_at && now >= stall_at) {
+        now += stall_duration;
+        stall_at = 0;
+    }
+    if (release_at && now >= release_at) {
+        value = 1000;
+        release_at = 0;
+    }
+}
 int digitalPinToTouchChannel(uint8_t) { return 5; }
 int touch_pad_init() { return init_fails ? 1 : ESP_OK; }
 int touch_pad_deinit() { return ESP_OK; }
@@ -126,6 +146,12 @@ void reboot()
     g_touch_pressed = false;
     g_touch_provisioning_reported = false;
     g_touch_initialized = false;
+    g_touch_active_observed = false;
+    g_touch_wake_event = touch_event_none;
+    release_at = 0;
+    delay_extra = 0;
+    stall_at = 0;
+    stall_duration = 0;
     now = 400;
     cause = ESP_SLEEP_WAKEUP_TOUCHPAD;
 }
@@ -176,6 +202,8 @@ int main()
     now += 60;
     assert(touch_poll() == touch_event_none);
     now += lamp_config::long_touch_duration_ms;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_poll_interval_ms;
     value = 1000;
     assert(touch_poll() == touch_event_none);
     now += lamp_config::touch_release_debounce_ms;
@@ -183,7 +211,10 @@ int main()
     now += 60;
     value = 1100;
     assert(touch_poll() == touch_event_none);
-    now += lamp_config::provisioning_touch_duration_ms - 1;
+    now += lamp_config::long_touch_duration_ms;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::provisioning_touch_duration_ms -
+        lamp_config::long_touch_duration_ms - 1;
     value = 1000;
     assert(touch_poll() == touch_event_none);
     now += lamp_config::touch_release_debounce_ms;
@@ -205,6 +236,30 @@ int main()
     assert(touch_prepare_sleep());
     assert(wake_threshold == 60);
     reboot();
+    dark_wakeup = true;
+    value = 1000;
+    now = 1500;
+    assert(touch_begin());
+    assert(touch_poll() == touch_event_none);
+    now += 60;
+    assert(touch_poll() == touch_event_short);
+    now += 60;
+    assert(touch_poll() == touch_event_none);
+    dark_wakeup = false;
+    lit_wakeup = true;
+    reboot();
+    value = 1000;
+    assert(touch_begin());
+    assert(touch_poll() == touch_event_none);
+    now += 60;
+    assert(touch_poll() == touch_event_short);
+    lit_wakeup = false;
+    now += 60;
+    touch_resume_light_sleep();
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_release_debounce_ms;
+    assert(touch_poll() == touch_event_short);
+    reboot();
     value = 1100;
     assert(touch_begin());
     assert(g_touch_baseline == 1000);
@@ -218,41 +273,43 @@ int main()
     value = 1100;
     assert(touch_begin());
     assert(touch_poll() == touch_event_none);
-    now = 900;
+    now = g_touch_pressed_at + lamp_config::long_touch_duration_ms;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_poll_interval_ms;
     value = 1000;
     assert(touch_poll() == touch_event_none);
-    now = 960;
+    now += 60;
     assert(touch_poll() == touch_event_long);
-    now = 975;
+    now += 15;
     value = 1100;
     assert(touch_poll() == touch_event_none);
-    now = 1050;
+    now += 75;
     value = 1000;
     assert(touch_poll() == touch_event_none);
-    now = 1110;
+    now += 60;
     assert(touch_poll() == touch_event_short);
     value = 1100;
     assert(!touch_prepare_sleep());
     reboot();
     value = 1100;
     assert(touch_begin());
-    now = 4999;
+    now = g_touch_pressed_at + 4999;
     assert(touch_poll() == touch_event_none);
-    now = 5014;
+    now += 15;
     assert(touch_poll() == touch_event_provisioning);
-    now = 5030;
+    now += 16;
     assert(touch_poll() == touch_event_none);
-    now = 5046;
+    now += 16;
     value = 1000;
     assert(touch_poll() == touch_event_none);
     reboot();
     value = 1100;
     assert(touch_begin());
-    now = 5000;
+    now = g_touch_pressed_at + 5000;
     value = 1000;
     assert(touch_poll() == touch_event_none);
-    now = 5060;
-    assert(touch_poll() == touch_event_provisioning);
+    now += 60;
+    assert(touch_poll() == touch_event_short);
     cause = ESP_SLEEP_WAKEUP_UNDEFINED;
     sensitivity = 150;
     long_duration = 1200;
@@ -276,10 +333,105 @@ int main()
     value = 1100;
     assert(touch_poll() == touch_event_none);
     now += 1200;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_poll_interval_ms;
     value = 1000;
     assert(touch_poll() == touch_event_none);
     now += lamp_config::touch_release_debounce_ms;
     assert(touch_poll() == touch_event_long);
+
+    // A delayed awake poll must not turn a short touch into a long touch.
+    now += 60;
+    value = 1100;
+    assert(touch_poll() == touch_event_none);
+    now += 100;
+    assert(touch_poll() == touch_event_none);
+    now += 1500;
+    value = 1000;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_release_debounce_ms;
+    assert(touch_poll() == touch_event_short);
+
+    // A release between samples at the threshold is not a verified long hold.
+    now += 60;
+    value = 1100;
+    assert(touch_poll() == touch_event_none);
+    now += long_duration - lamp_config::touch_poll_interval_ms;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_poll_interval_ms;
+    value = 1000;
+    assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_release_debounce_ms;
+    assert(touch_poll() == touch_event_short);
+
+    // Capture a deep-sleep wake before delayed startup work.
+    reboot();
+    lit_wakeup = true;
+    sensitivity = 100;
+    long_duration = 900;
+    value = 1100;
+    now = 1500;
+    assert(touch_begin());
+    release_at = now + 150;
+    touch_capture_wake();
+    now += 1500;
+    assert(touch_poll() == touch_event_short);
+
+    // Capture a light-sleep wake before a delayed network restart.
+    reboot();
+    lit_wakeup = false;
+    value = 1000;
+    assert(touch_begin());
+    touch_resume_light_sleep();
+    value = 1100;
+    release_at = now + 150;
+    touch_capture_wake();
+    now += 1500;
+    assert(touch_poll() == touch_event_short);
+
+    // A genuinely held wake still produces a long touch.
+    touch_resume_light_sleep();
+    value = 1100;
+    release_at = now + 1100;
+    touch_capture_wake();
+    assert(touch_poll() == touch_event_long);
+
+    // A scheduling gap must not turn a short wake into a long touch.
+    touch_resume_light_sleep();
+    value = 1100;
+    release_at = now + 100;
+    delay_extra = 1000;
+    touch_capture_wake();
+    assert(touch_poll() == touch_event_short);
+
+    // An observed long hold remains long if a later gap crosses five seconds.
+    touch_resume_light_sleep();
+    value = 1100;
+    stall_at = now + 1200;
+    stall_duration = 5000;
+    release_at = stall_at + 100;
+    touch_capture_wake();
+    assert(touch_poll() == touch_event_long);
+
+    // A five-second wake hold still starts provisioning once.
+    touch_resume_light_sleep();
+    value = 1100;
+    touch_capture_wake();
+    assert(touch_poll() == touch_event_provisioning);
+    assert(touch_is_pressed());
+    value = 1000;
+    now += 15;
+    assert(touch_poll() == touch_event_none);
+    now += 60;
+    assert(touch_poll() == touch_event_none);
+
+    // A sensor read failure must not trap startup in wake capture.
+    touch_resume_light_sleep();
+    read_fails = true;
+    touch_capture_wake();
+    assert(!touch_is_pressed());
+    read_fails = false;
+    assert(touch_poll() == touch_event_none);
 }
 """)
             subprocess.run(

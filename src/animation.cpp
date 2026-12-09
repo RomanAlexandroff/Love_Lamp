@@ -1,4 +1,6 @@
 #include "firmware.h"
+#include <esp_rtc_time.h>
+#include <esp_sleep.h>
 #include <time.h>
 #include "config.h"
 
@@ -13,6 +15,12 @@ typedef struct s_animation_state
 } t_animation_state;
 
 static t_animation_state g_animation = {};
+RTC_DATA_ATTR static uint64_t g_sleep_saved_at_us = 0;
+RTC_DATA_ATTR static uint32_t g_sleep_elapsed_ms = 0;
+RTC_DATA_ATTR static bool g_sleep_cycle_saved = false;
+static bool g_dark_sleep_wakeup = false;
+static bool g_rtc_timing = false;
+static uint32_t g_animation_elapsed_ms = 0;
 static bool g_feedback_active = false;
 static uint32_t g_feedback_started_at = 0;
 static bool g_provisioning_feedback_active = false;
@@ -41,9 +49,7 @@ typedef struct s_light_pattern
 	uint8_t cold[5];
 } t_light_pattern;
 
-static constexpr uint8_t song_animation_index = 11;
-static constexpr uint32_t song_duration_ms = 180000;
-static constexpr uint8_t fireworks_animation_index = 12;
+static constexpr uint8_t fireworks_animation_index = 11;
 static constexpr uint32_t fireworks_duration_ms = 5000;
 static constexpr uint32_t fireworks_tick_ms = 20;
 
@@ -59,7 +65,6 @@ static const t_light_pattern g_patterns[] = {
 	{"Příliv lásky", 14000, {20, 55, 110, 180, 235}, {20, 35, 55, 80, 110}},
 	{"Dvě srdce", 6500, {20, 190, 45, 155, 20}, {5, 35, 15, 55, 5}},
 	{"Navždy spolu", 20000, {80, 150, 220, 150, 80}, {140, 90, 55, 90, 140}},
-	{"Světelná píseň", song_duration_ms, {0}, {0}},
 	{"Ohňostroj!", fireworks_duration_ms, {0}, {0}}
 };
 
@@ -69,21 +74,6 @@ typedef struct s_light_frame
 	uint8_t warm;
 	uint8_t cold;
 } t_light_frame;
-
-static constexpr t_light_frame g_song[] = {
-	{0, 35, 35}, {4, 100, 58}, {8, 160, 80}, {12, 95, 125},
-	{16, 55, 165}, {20, 85, 100}, {24, 40, 55}, {27, 105, 50},
-	{30, 175, 85}, {34, 120, 110}, {38, 65, 155}, {42, 45, 80},
-	{46, 80, 45}, {50, 145, 65}, {53, 190, 105}, {57, 110, 150},
-	{61, 55, 185}, {65, 85, 130}, {69, 45, 75}, {73, 100, 45},
-	{77, 165, 70}, {80, 125, 95}, {84, 70, 145}, {88, 100, 180},
-	{92, 55, 120}, {96, 35, 55}, {100, 75, 65}, {104, 140, 95},
-	{107, 195, 115}, {111, 130, 155}, {115, 80, 200}, {119, 45, 130},
-	{123, 80, 85}, {127, 150, 60}, {130, 205, 95}, {134, 140, 125},
-	{138, 75, 185}, {142, 110, 145}, {146, 55, 95}, {150, 95, 60},
-	{154, 165, 85}, {158, 115, 135}, {162, 65, 165}, {166, 50, 105},
-	{170, 95, 70}, {174, 75, 85}, {177, 50, 60}, {180, 35, 35}
-};
 
 static constexpr t_light_frame g_fireworks[] = {
 	{0, 0, 0}, {5, 18, 5}, {9, 255, 175}, {15, 110, 70},
@@ -99,8 +89,6 @@ static constexpr t_light_frame g_fireworks[] = {
 
 static_assert(sizeof(g_patterns) / sizeof(g_patterns[0]) ==
 	lamp_config::animation_count, "Animation count mismatch");
-static_assert(g_song[sizeof(g_song) / sizeof(g_song[0]) - 1].tick * 1000 ==
-	song_duration_ms, "Song duration mismatch");
 static_assert(g_fireworks[sizeof(g_fireworks) / sizeof(g_fireworks[0]) - 1].tick *
 	fireworks_tick_ms == fireworks_duration_ms, "Fireworks duration mismatch");
 
@@ -129,25 +117,28 @@ static uint8_t animation_interpolate(
 			static_cast<int32_t>(duration)));
 }
 
-static void animation_frame_levels(const t_light_frame *frames,
-	uint32_t tick_ms, uint32_t duration_ms, uint32_t started_at,
-	uint8_t *warm, uint8_t *cold)
+static void animation_fireworks_levels(
+	uint32_t started_at, uint8_t *warm, uint8_t *cold)
 {
 	uint32_t phase;
 	uint32_t start;
 	uint32_t duration;
 	size_t index;
 
-	phase = (millis() - started_at) % duration_ms;
+	phase = (millis() - started_at) % fireworks_duration_ms;
 	index = 0;
-	while (phase >= static_cast<uint32_t>(frames[index + 1].tick) * tick_ms)
+	while (phase >=
+		static_cast<uint32_t>(g_fireworks[index + 1].tick) * fireworks_tick_ms)
 		++index;
-	start = static_cast<uint32_t>(frames[index].tick) * tick_ms;
+	start = static_cast<uint32_t>(g_fireworks[index].tick) * fireworks_tick_ms;
 	duration = static_cast<uint32_t>(
-		frames[index + 1].tick - frames[index].tick) * tick_ms;
-	*warm = animation_interpolate(frames[index].warm, frames[index + 1].warm,
+		g_fireworks[index + 1].tick - g_fireworks[index].tick) *
+		fireworks_tick_ms;
+	*warm = animation_interpolate(
+		g_fireworks[index].warm, g_fireworks[index + 1].warm,
 		phase - start, duration);
-	*cold = animation_interpolate(frames[index].cold, frames[index + 1].cold,
+	*cold = animation_interpolate(
+		g_fireworks[index].cold, g_fireworks[index + 1].cold,
 		phase - start, duration);
 }
 
@@ -217,16 +208,9 @@ static void animation_pattern_levels(
 	uint32_t next;
 	uint32_t elapsed;
 
-	if (index == song_animation_index)
-	{
-		animation_frame_levels(
-			g_song, 1000, song_duration_ms, started_at, warm, cold);
-		return;
-	}
 	if (index == fireworks_animation_index)
 	{
-		animation_frame_levels(g_fireworks, fireworks_tick_ms,
-			fireworks_duration_ms, started_at, warm, cold);
+		animation_fireworks_levels(started_at, warm, cold);
 		return;
 	}
 	pattern = &g_patterns[index];
@@ -260,6 +244,8 @@ static void animation_update_from_elapsed_time(uint32_t elapsed_ms)
 
 void animation_begin(void)
 {
+	esp_sleep_wakeup_cause_t wakeup;
+
 	g_feedback_active = false;
 	g_provisioning_feedback_active = false;
 	g_color_running = false;
@@ -276,6 +262,15 @@ void animation_begin(void)
 	g_animation.epoch_timing =
 		g_animation.active && g_animation.cycle_started_at_epoch != 0;
 	g_animation.illuminated = g_animation.active;
+	wakeup = esp_sleep_get_wakeup_cause();
+	g_dark_sleep_wakeup = g_animation.active && g_sleep_cycle_saved &&
+		(wakeup == ESP_SLEEP_WAKEUP_TIMER ||
+			wakeup == ESP_SLEEP_WAKEUP_TOUCHPAD) &&
+		esp_rtc_get_time_us() >= g_sleep_saved_at_us;
+	g_rtc_timing = g_dark_sleep_wakeup;
+	g_animation_elapsed_ms = 0;
+	if (g_rtc_timing)
+		animation_update();
 }
 
 void animation_start(void)
@@ -283,6 +278,9 @@ void animation_start(void)
 	time_t now;
 
 	g_animation.active = true;
+	g_sleep_cycle_saved = false;
+	g_rtc_timing = false;
+	g_animation_elapsed_ms = 0;
 	g_pattern_started_at = millis();
 	g_color_running = false;
 	g_color_warm = 0;
@@ -301,6 +299,8 @@ void animation_start(void)
 void animation_cancel(void)
 {
 	g_animation.active = false;
+	g_sleep_cycle_saved = false;
+	g_rtc_timing = false;
 	g_animation.illuminated = false;
 	g_animation.restoring = false;
 	g_animation.epoch_timing = false;
@@ -321,6 +321,21 @@ void animation_update(void)
 		g_feedback_active = false;
 	if (!g_animation.active)
 		return;
+	if (g_rtc_timing)
+	{
+		elapsed_seconds =
+			(esp_rtc_get_time_us() - g_sleep_saved_at_us) / 1000;
+		elapsed_seconds += g_sleep_elapsed_ms;
+		if (elapsed_seconds >= lamp_config::communication_timeout_ms)
+		{
+			animation_cancel();
+			return;
+		}
+		g_animation_elapsed_ms = static_cast<uint32_t>(elapsed_seconds);
+		animation_update_from_elapsed_time(g_animation_elapsed_ms);
+		g_animation.restoring = false;
+		return;
+	}
 	if (g_animation.epoch_timing)
 	{
 		now = time(nullptr);
@@ -334,14 +349,16 @@ void animation_update(void)
 				animation_cancel();
 				return;
 			}
-			animation_update_from_elapsed_time(
-				static_cast<uint32_t>(elapsed_seconds * 1000));
+			g_animation_elapsed_ms =
+				static_cast<uint32_t>(elapsed_seconds * 1000);
+			animation_update_from_elapsed_time(g_animation_elapsed_ms);
 			g_animation.restoring = false;
 			return;
 		}
 		if (g_animation.restoring)
 		{
 			elapsed_ms = millis() - g_animation.cycle_started_at;
+			g_animation_elapsed_ms = elapsed_ms;
 			if (elapsed_ms >= lamp_config::communication_timeout_ms)
 				animation_cancel();
 			else
@@ -359,6 +376,7 @@ void animation_update(void)
 		return;
 	}
 	elapsed_ms = millis() - g_animation.cycle_started_at;
+	g_animation_elapsed_ms = elapsed_ms;
 	if (elapsed_ms >= lamp_config::communication_timeout_ms)
 	{
 		animation_cancel();
@@ -375,6 +393,35 @@ bool animation_is_active(void)
 bool animation_is_illuminated(void)
 {
 	return (g_animation.active && g_animation.illuminated);
+}
+
+bool animation_dark_sleep_wakeup(void)
+{
+	return (g_dark_sleep_wakeup);
+}
+
+uint32_t animation_dark_sleep_remaining_ms(void)
+{
+	uint32_t period;
+	uint32_t position;
+
+	if (!g_animation.active || g_animation.illuminated)
+		return (0);
+	period = lamp_config::communication_off_duration_ms +
+		lamp_config::communication_on_duration_ms;
+	position = (g_animation_elapsed_ms -
+		lamp_config::communication_initial_on_duration_ms) % period;
+	period = lamp_config::communication_off_duration_ms - position;
+	if (period > lamp_config::communication_timeout_ms - g_animation_elapsed_ms)
+		period = lamp_config::communication_timeout_ms - g_animation_elapsed_ms;
+	return (period);
+}
+
+void animation_prepare_dark_sleep(void)
+{
+	g_sleep_elapsed_ms = g_animation_elapsed_ms;
+	g_sleep_saved_at_us = esp_rtc_get_time_us();
+	g_sleep_cycle_saved = true;
 }
 
 void animation_start_touch_feedback(void)

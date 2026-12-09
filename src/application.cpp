@@ -19,6 +19,8 @@ bool application_begin(void)
 		initial_mode = static_cast<t_lamp_mode>(stored_mode);
 	lamp_set_mode(initial_mode);
 	touch_ready = touch_begin();
+	if (touch_ready)
+		touch_capture_wake();
 	wifi_ready = wifi_begin();
 	telegram_ready = telegram_begin();
 	ota_begin();
@@ -92,7 +94,7 @@ void application_loop(void)
 	t_touch_event event;
 	bool network_ready;
 
-	battery_update();
+	animation_update();
 	wifi_update();
 	event = touch_poll();
 	if (event != touch_event_none)
@@ -108,7 +110,6 @@ void application_loop(void)
 	}
 	if (telegram_take_ota_request())
 		ota_request();
-	animation_update();
 	application_apply_lamp_state();
 	ota_update(network_ready,
 		animation_is_active() || animation_feedback_is_active() ||

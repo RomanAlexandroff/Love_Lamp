@@ -19,6 +19,7 @@ volatile bool ap_association_established = false;
 volatile uint8_t association_failure_reason = 0;
 bool portal_active = false;
 bool time_sync_started = false;
+bool light_sleep_network_deferred = false;
 std::atomic<bool> portal_events_enabled(false);
 std::atomic<bool> portal_client_connected(false);
 std::atomic<bool> portal_client_disconnected(false);
@@ -31,6 +32,7 @@ void wifi_handle_event(arduino_event_id_t event, arduino_event_info_t info);
 void wifi_start_association(void);
 void wifi_handle_association_failure(void);
 bool wifi_association_failure_was_reported(void);
+bool wifi_defer_animation_network(void);
 bool wifi_start_provisioning_portal(void);
 void wifi_stop_provisioning_portal(void);
 void wifi_handle_portal_root(void);
@@ -118,6 +120,12 @@ void wifi_start_association(void)
 	{
 		return;
 	}
+	if (!power_network_frequency())
+	{
+		next_association_attempt_at = millis() + 30'000;
+		return;
+	}
+	light_sleep_network_deferred = false;
 
 	if (portal_active)
 	{
@@ -154,10 +162,20 @@ bool wifi_association_failure_was_reported(void)
 	return (association_failure_reason != 0);
 }
 
+bool wifi_defer_animation_network(void)
+{
+	return (animation_dark_sleep_wakeup() && animation_is_active() &&
+		!portal_active &&
+		(!animation_is_illuminated() || !telegram_network_needed()));
+}
+
 bool wifi_start_provisioning_portal(void)
 {
 	if (portal_active)
 		return (false);
+	if (!power_network_frequency())
+		return (false);
+	light_sleep_network_deferred = false;
 	if (!WiFi.mode(WIFI_AP_STA))
 	{
 		diagnostics_log(diagnostic_error,
@@ -516,6 +534,8 @@ String wifi_message_page(const char *message)
 
 bool wifi_begin(void)
 {
+	if (!power_network_frequency())
+		return (false);
 	WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t info)
 		{ wifi_handle_event(event, info); });
 	WiFi.persistent(false);
@@ -535,13 +555,27 @@ bool wifi_begin(void)
 	portal_server.on(
 		"/cancel", HTTP_POST, []() { wifi_handle_portal_cancel(); });
 	portal_server.onNotFound([]() { wifi_handle_portal_root(); });
-	if (settings_has_wifi_credentials())
+	light_sleep_network_deferred = lamp_lit_deep_sleep_wakeup() &&
+		!telegram_network_needed() && !ota_network_needed();
+	if (wifi_defer_animation_network() || light_sleep_network_deferred)
+	{
+		if (!WiFi.mode(WIFI_OFF))
+			diagnostics_log(
+				diagnostic_error, "wifi", "Could not defer Wi-Fi");
+		else
+			power_idle_frequency();
+	}
+	else if (settings_has_wifi_credentials())
 	{
 		wifi_start_association();
 	}
 	else
 	{
 		diagnostics_log(diagnostic_warning, "wifi", "No saved Wi-Fi network");
+		if (!WiFi.mode(WIFI_OFF))
+			diagnostics_log(diagnostic_error, "wifi", "Could not stop Wi-Fi");
+		else
+			power_idle_frequency();
 	}
 	return (true);
 }
@@ -624,8 +658,12 @@ void wifi_update(void)
 		}
 	}
 
+	if (light_sleep_network_deferred &&
+		(telegram_network_needed() || ota_network_needed()))
+		light_sleep_network_deferred = false;
 	if (!association_pending && settings_has_wifi_credentials() &&
-		!portal_active &&
+		!portal_active && !wifi_defer_animation_network() &&
+		!light_sleep_network_deferred &&
 		static_cast<int32_t>(millis() - next_association_attempt_at) >= 0)
 	{
 		wifi_start_association();
@@ -659,5 +697,13 @@ bool wifi_stop_for_sleep(void)
 		diagnostics_log(diagnostic_error, "wifi", "Could not stop Wi-Fi");
 		return (false);
 	}
+	association_pending = false;
+	ap_association_established = false;
+	time_sync_started = false;
 	return (true);
+}
+
+void wifi_defer_after_light_sleep(void)
+{
+	light_sleep_network_deferred = true;
 }

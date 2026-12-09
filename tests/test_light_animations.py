@@ -29,10 +29,13 @@ static bool start_ok = true;
 static bool reply_ok = true;
 static int starts = 0, flashes = 0, replies = 0, cancellations = 0, acks = 0;
 static int touch_flashes = 0;
+static int startup_stage = 0;
+static bool touch_ok = true;
 void diagnostics_log(t_diagnostic_level, const char *, const char *, ...) {}
 bool wifi_start_provisioning() { starts++; return start_ok; }
 void animation_start_provisioning_feedback() { flashes++; }
 bool animation_is_active() { return cycle; }
+bool animation_is_illuminated() { return cycle; }
 void animation_cancel() { cancellations++; cycle = false; }
 bool telegram_send_affectionate_message()
 { assert(touch_flashes == replies + 1); replies++; return reply_ok; }
@@ -45,13 +48,15 @@ bool lamp_begin() { return true; }
 void battery_begin() {}
 void animation_begin() {}
 uint8_t settings_lamp_mode() { return 0; }
-bool touch_begin() { return true; }
-bool wifi_begin() { return true; }
+bool touch_begin() { assert(startup_stage == 0); startup_stage = 1; return touch_ok; }
+void touch_capture_wake() { assert(startup_stage == 1); startup_stage = 2; }
+bool wifi_begin()
+{ assert(startup_stage == (touch_ok ? 2 : 1)); startup_stage = 3; return true; }
 bool telegram_begin() { return true; }
 void ota_begin() {}
 bool animation_get_levels(uint8_t *, uint8_t *) { return false; }
 void lamp_set_animation_levels(uint8_t, uint8_t) {}
-void battery_update() {}
+
 void wifi_update() {}
 t_touch_event touch_poll() { return touch_event_none; }
 bool wifi_is_connected() { return false; }
@@ -70,6 +75,10 @@ void delay(uint32_t) {}
 
 int main()
 {
+    assert(application_begin() && startup_stage == 3);
+    startup_stage = 0;
+    touch_ok = false;
+    assert(!application_begin() && startup_stage == 3);
     for (int i = lamp_mode_off; i <= lamp_mode_mixed; ++i) {
         mode = static_cast<t_lamp_mode>(i);
         application_handle_touch(touch_event_provisioning);
@@ -109,12 +118,14 @@ int main()
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
             (path / "hal").mkdir()
+            (path / "driver").mkdir()
             for name in ("animation.cpp", "lamp.cpp", "config.h", "firmware.h"):
                 (path / name).write_text((ROOT / "src" / name).read_text())
             (path / "Arduino.h").write_text("""
 #pragma once
 #include <cstdint>
 class String {};
+#define RTC_DATA_ATTR
 constexpr uint8_t D0 = 1, D1 = 2, D4 = 5;
 uint32_t millis();
 uint32_t esp_random();
@@ -122,9 +133,56 @@ bool ledcAttach(uint8_t, uint32_t, uint8_t);
 bool ledcWrite(uint8_t, uint32_t);
 bool ledcDetach(uint8_t);
 """)
+            (path / "driver" / "ledc.h").write_text("""
+#pragma once
+#include <cstdint>
+enum ledc_mode_t { LEDC_LOW_SPEED_MODE };
+enum ledc_channel_t { LEDC_CHANNEL_0, LEDC_CHANNEL_1 };
+enum ledc_timer_t { LEDC_TIMER_0 };
+enum ledc_timer_bit_t { LEDC_TIMER_8_BIT = 8 };
+enum { LEDC_USE_RC_FAST_CLK, LEDC_INTR_DISABLE, LEDC_SLEEP_MODE_KEEP_ALIVE };
+struct ledc_timer_config_t {
+    ledc_mode_t speed_mode; ledc_timer_t timer_num;
+    ledc_timer_bit_t duty_resolution; uint32_t freq_hz; int clk_cfg;
+};
+struct ledc_channel_config_t {
+    ledc_mode_t speed_mode; ledc_timer_t timer_sel; int intr_type;
+    int sleep_mode; ledc_channel_t channel; int gpio_num;
+};
+int ledc_timer_config(const ledc_timer_config_t *);
+int ledc_channel_config(const ledc_channel_config_t *);
+int ledc_set_duty(ledc_mode_t, ledc_channel_t, uint32_t);
+int ledc_update_duty(ledc_mode_t, ledc_channel_t);
+""")
+            (path / "driver" / "rtc_io.h").write_text("""
+#pragma once
+enum gpio_num_t { GPIO_TEST = 0 };
+enum { RTC_GPIO_MODE_OUTPUT_ONLY };
+int rtc_gpio_init(gpio_num_t);
+int rtc_gpio_deinit(gpio_num_t);
+int rtc_gpio_set_direction(gpio_num_t, int);
+int rtc_gpio_set_level(gpio_num_t, int);
+int rtc_gpio_hold_en(gpio_num_t);
+int rtc_gpio_hold_dis(gpio_num_t);
+""")
             (path / "hal" / "adc_types.h").write_text("""
 #pragma once
 enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
+""")
+            (path / "esp_rtc_time.h").write_text("""
+#pragma once
+#include <cstdint>
+uint64_t esp_rtc_get_time_us();
+""")
+            (path / "esp_sleep.h").write_text("""
+#pragma once
+enum esp_sleep_wakeup_cause_t {
+    ESP_SLEEP_WAKEUP_UNDEFINED, ESP_SLEEP_WAKEUP_TIMER, ESP_SLEEP_WAKEUP_TOUCHPAD
+};
+enum { ESP_OK = 0 };
+typedef int esp_err_t;
+const char *esp_err_to_name(int);
+esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause();
 """)
             (path / "test.cpp").write_text("""
 #include <cassert>
@@ -136,11 +194,21 @@ time_t fake_time(time_t *);
 #include "lamp.cpp"
 
 static uint32_t now = 0;
+static uint64_t rtc_now = 1000000;
+static esp_sleep_wakeup_cause_t wakeup = ESP_SLEEP_WAKEUP_UNDEFINED;
+uint64_t esp_rtc_get_time_us() { return rtc_now; }
+esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return wakeup; }
 static time_t clock_now = 1700000000;
 static bool stored_active = false;
 static uint64_t stored_start = 0;
 static uint32_t random_index = 0;
 static uint8_t output[10] = {};
+static int rtc_output[10] = {};
+static int rtc_hold[10] = {};
+static int rtc_fail_pin = -1;
+static int channel_pin[2] = {};
+static uint32_t channel_duty[2] = {};
+static uint8_t stored_mode = 0;
 static uint8_t brightness = 100;
 static bool brightness_save_ok = true;
 static uint8_t saved_animation = 0;
@@ -156,6 +224,29 @@ bool ledcAttach(uint8_t, uint32_t, uint8_t) { return true; }
 bool ledcWrite(uint8_t pin, uint32_t level)
 { output[pin] = level; return true; }
 bool ledcDetach(uint8_t) { return true; }
+const char *esp_err_to_name(int) { return "error"; }
+int ledc_timer_config(const ledc_timer_config_t *timer)
+{ assert(timer->clk_cfg == LEDC_USE_RC_FAST_CLK); return ESP_OK; }
+int ledc_channel_config(const ledc_channel_config_t *channel)
+{
+    assert(channel->sleep_mode == LEDC_SLEEP_MODE_KEEP_ALIVE);
+    channel_pin[channel->channel] = channel->gpio_num;
+    return ESP_OK;
+}
+int ledc_set_duty(ledc_mode_t, ledc_channel_t channel, uint32_t duty)
+{ channel_duty[channel] = duty; return ESP_OK; }
+int ledc_update_duty(ledc_mode_t, ledc_channel_t channel)
+{ output[channel_pin[channel]] = channel_duty[channel] == 256
+      ? 255 : channel_duty[channel]; return ESP_OK; }
+int rtc_gpio_init(gpio_num_t pin)
+{ return static_cast<int>(pin) == rtc_fail_pin ? 1 : ESP_OK; }
+int rtc_gpio_deinit(gpio_num_t) { return ESP_OK; }
+int rtc_gpio_set_direction(gpio_num_t, int) { return ESP_OK; }
+int rtc_gpio_set_level(gpio_num_t pin, int value)
+{ rtc_output[pin] = value; return ESP_OK; }
+int rtc_gpio_hold_en(gpio_num_t pin) { rtc_hold[pin] = 1; return ESP_OK; }
+int rtc_gpio_hold_dis(gpio_num_t pin) { rtc_hold[pin] = 0; return ESP_OK; }
+uint8_t settings_lamp_mode() { return stored_mode; }
 bool settings_communication_active() { return stored_active; }
 uint64_t settings_communication_started_at_epoch() { return stored_start; }
 void settings_set_communication_cycle(bool active, uint64_t start)
@@ -176,6 +267,23 @@ int main()
     assert(lamp_begin());
     lamp_set_mode(lamp_mode_warm);
     assert(output[D1] == 255 && output[D0] == 0);
+    stored_mode = lamp_mode_warm;
+    assert(lamp_prepare_lit_deep_sleep());
+    assert(rtc_hold[D1] && rtc_hold[D0]);
+    assert(rtc_output[D1] == 1 && rtc_output[D0] == 0);
+    wakeup = ESP_SLEEP_WAKEUP_TOUCHPAD;
+    assert(lamp_begin() && lamp_lit_deep_sleep_wakeup());
+    assert(!rtc_hold[D1] && !rtc_hold[D0]);
+    assert(output[D1] == 255 && output[D0] == 0);
+    wakeup = ESP_SLEEP_WAKEUP_UNDEFINED;
+    lamp_set_mode(lamp_mode_mixed);
+    rtc_fail_pin = D0;
+    assert(!lamp_prepare_lit_deep_sleep());
+    assert(lamp_get_mode() == lamp_mode_mixed);
+    assert(output[D1] == 255 && output[D0] == 255);
+    assert(!rtc_hold[D1] && !rtc_hold[D0]);
+    rtc_fail_pin = -1;
+    lamp_set_mode(lamp_mode_warm);
     assert(lamp_get_brightness() == 100);
     assert(lamp_set_brightness(50));
     lamp_set_mode(lamp_mode_warm);
@@ -243,6 +351,31 @@ int main()
     assert(animation_is_illuminated());
     now = 180000;
     animation_update();
+    assert(animation_dark_sleep_remaining_ms() == 120000);
+    animation_prepare_dark_sleep();
+    rtc_now += 60000000;
+    wakeup = ESP_SLEEP_WAKEUP_TOUCHPAD;
+    clock_now = 0;
+    now = 10;
+    animation_begin();
+    assert(animation_dark_sleep_wakeup());
+    assert(!animation_is_illuminated());
+    assert(animation_dark_sleep_remaining_ms() == 60000);
+    animation_prepare_dark_sleep();
+    rtc_now += 60000000;
+    wakeup = ESP_SLEEP_WAKEUP_TIMER;
+    animation_begin();
+    assert(animation_is_illuminated());
+    assert(animation_dark_sleep_remaining_ms() == 0);
+    // Continue the original timing tests independently of the simulated wake.
+    wakeup = ESP_SLEEP_WAKEUP_UNDEFINED;
+    clock_now = 1700000000;
+    g_rtc_timing = false;
+    g_animation.epoch_timing = false;
+    g_animation.restoring = false;
+    g_animation.cycle_started_at = 0;
+    now = 180000;
+    animation_update();
     animation_get_levels(&warm, &cold);
     assert(!animation_is_illuminated());
     assert(warm == 0 && cold == 0);
@@ -289,11 +422,11 @@ int main()
     assert(animation_is_active());
 
     // Preview does not cancel or persist the real communication cycle.
-    assert(animation_count() == 13);
+    assert(animation_count() == 12);
     for (uint8_t i = 0; i < animation_count(); ++i)
         assert(animation_name(i) != nullptr);
-    assert(animation_name(13) == nullptr);
-    assert(!animation_preview_start(13));
+    assert(animation_name(12) == nullptr);
+    assert(!animation_preview_start(12));
     assert(animation_preview_start(1));
     now += 3600000;
     assert(animation_get_levels(&warm, &cold));
@@ -332,7 +465,7 @@ int main()
 
     // Fireworks include quick bursts, fading sparks and a dark pause.
     now = 0;
-    assert(animation_preview_start(12));
+    assert(animation_preview_start(11));
     animation_get_levels(&warm, &cold);
     assert(warm == 0 && cold == 0 && saved_animation == 0);
     now = 180;
@@ -350,41 +483,9 @@ int main()
     now = 5000;
     animation_get_levels(&warm, &cold);
     assert(warm == 0 && cold == 0);
-    assert(animation_select(12) && saved_animation == 12);
+    assert(animation_select(11) && saved_animation == 11);
     animation_begin();
-    assert(g_selected_animation == 12);
-
-    // The song has varied phrases over three minutes and loops seamlessly.
-    now = 0;
-    assert(animation_preview_start(11));
-    animation_get_levels(&warm, &cold);
-    assert(warm == 35 && cold == 35);
-    now = 7500;
-    animation_get_levels(&warm, &cold);
-    assert(warm != 35 || cold != 35);
-    now = 179999;
-    animation_get_levels(&warm, &cold);
-    assert(warm >= 34 && warm <= 36 && cold >= 34 && cold <= 36);
-    now = 180000;
-    animation_get_levels(&warm, &cold);
-    assert(warm == 35 && cold == 35);
-    animation_preview_stop();
-    now = 1000;
-    assert(animation_select(11));
-    animation_start();
-    g_animation.epoch_timing = false;
-    now = 8500;
-    animation_update();
-    animation_get_levels(&warm, &cold);
-    assert(warm != 35 || cold != 35);
-    now = 181000;
-    animation_update();
-    animation_get_levels(&warm, &cold);
-    assert(!animation_is_illuminated() && warm == 0 && cold == 0);
-    now = 301000;
-    animation_update();
-    animation_get_levels(&warm, &cold);
-    assert(animation_is_illuminated() && (warm != 0 || cold != 0));
+    assert(g_selected_animation == 11);
 
     // Restore from the saved synchronized start time, not a repeating offset.
     clock_now = stored_start + 179;
@@ -410,6 +511,21 @@ int main()
     assert(!animation_get_levels(&warm, &cold));
     lamp_set_mode(lamp_get_mode());
     assert(output[D1] == 255 && output[D0] == 0);
+
+    // A saved sleep resumes at the 12-hour limit, not a new 12-hour cycle.
+    now = 0;
+    animation_start();
+    g_animation.epoch_timing = false;
+    now = lamp_config::communication_timeout_ms - 61000;
+    animation_update();
+    assert(!animation_is_illuminated());
+    assert(animation_dark_sleep_remaining_ms() == 1000);
+    animation_prepare_dark_sleep();
+    rtc_now += 61000000;
+    wakeup = ESP_SLEEP_WAKEUP_TIMER;
+    clock_now = 0;
+    animation_begin();
+    assert(!animation_is_active() && !stored_active);
 }
 """)
             subprocess.run(

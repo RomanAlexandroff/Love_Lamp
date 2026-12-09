@@ -15,6 +15,7 @@
 namespace
 {
 RTC_DATA_ATTR uint64_t next_check_us = 0;
+RTC_DATA_ATTR bool dark_sleep_request_pending = false;
 volatile bool task_running = false;
 bool request_pending = false;
 bool worker_requested = false;
@@ -366,7 +367,9 @@ void ota_begin(void)
 		next_check_us = esp_rtc_get_time_us() +
 			static_cast<uint64_t>(lamp_config::ota_initial_delay_ms) * 1000;
 	}
-	request_pending = false;
+	request_pending = animation_dark_sleep_wakeup() &&
+		dark_sleep_request_pending;
+	dark_sleep_request_pending = false;
 }
 
 void ota_request(void)
@@ -411,4 +414,19 @@ void ota_update(bool network_ready, bool application_busy)
 bool ota_sleep_ready(void)
 {
 	return (!task_running && !request_pending);
+}
+
+bool ota_dark_sleep_ready(void)
+{
+	return (!task_running);
+}
+
+void ota_prepare_dark_sleep(void)
+{
+	dark_sleep_request_pending = request_pending;
+}
+
+bool ota_network_needed(void)
+{
+	return (request_pending || esp_rtc_get_time_us() >= next_check_us);
 }

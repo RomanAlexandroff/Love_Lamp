@@ -69,12 +69,12 @@ several seconds
 untouched, during a five-second hold, and after release. These logs are not
 continuous during deep sleep.
 
-Battery monitoring uses the sign's five-sample, 12-bit ADC approach, at
-100 ms intervals and 12 dB attenuation. ADC1 channel 5 is XIAO D5 (GPIO6);
+On a `/status` request, battery monitoring takes five 12-bit ADC samples at
+100 ms intervals and 12 dB attenuation. It does not sample at other times.
+ADC1 channel 5 is XIAO D5 (GPIO6);
 its averaged raw count is not millivolts or a percentage, and must be
 calibrated for the sensing circuit. Battery readings do not gate provisioning.
-The first successful five-sample average is printed to Serial once per boot;
-ADC failures are reported separately.
+ADC failures are logged and reported as unavailable in the status reply.
 The XIAO ESP32-S3 BAT pad is not internally connected to this ADC.
 An unconnected D5 can float and produce a misleading reading; a 4.2 V battery
 must not be connected directly to a GPIO. The XIAO's onboard charger must not
@@ -82,17 +82,42 @@ be used in parallel with the lamp's existing charger.
 
 When the lamp is off and the communication animation is inactive, the firmware
 waits for network work to finish, then sleeps with touch and timer wake enabled.
-The timer schedules the next Telegram check approximately 10 minutes after the
-last attempt. It stays awake while the lamp is lit, an animation runs, the
-setup portal is active, or OTA work is pending. Lamp mode, animation state and
-configuration and touch baseline are retained in NVS; the OTA schedule uses
-RTC memory across deep sleep.
+At 100% brightness, normal lamp modes also use deep sleep, holding the LED
+outputs at their on/off levels. At lower brightness they use light sleep with
+PWM kept running. The timer schedules the next Telegram check approximately
+10 minutes after the last attempt. The firmware remains awake during an
+illuminated animation phase, touch gesture, feedback, or the setup portal.
 
-Touch wake reuses the saved untouched baseline and checks whether the sensor
-is still active after startup. A touch released before this check can be
-missed. A detected wake touch's duration includes Arduino startup time, but not
-the entire ROM/bootloader wake time. Wake sensitivity must be tested on the
-assembled device.
+The firmware uses 160 MHz for networking and requests 10 MHz after Wi-Fi has
+stopped. The CPU does not run while asleep. Three independent switches in
+`src/config.h` control manual frequency switching, lit-mode deep sleep and
+lit-mode light sleep; all are enabled by default. These optimizations require
+hardware testing, including touch reliability, LED output during transitions,
+Wi-Fi and OTA, and battery-side current measurements. If needed, disable an
+individual switch and rebuild.
+
+During an animation's dark phase, the lamp sleeps until the next light phase or
+a touch, after safely finishing active work. The cycle's elapsed time and any
+deferred OTA request survive deep sleep in RTC memory. Telegram is not polled
+while the animation is dark; commands and messages wait for a later poll.
+After a dark-phase wake, Wi-Fi remains off until a poll or queued work is due,
+or the animation is cancelled. Lamp mode, animation state, configuration and
+touch baseline are retained in NVS.
+
+Touch wake reuses the saved untouched baseline. During a dark animation phase,
+a touch wake that has already been released is treated as a short touch; a
+false wake could therefore cancel the animation. In ordinary idle sleep, a
+touch released before the startup check can still be missed. In lit-mode deep
+sleep and in light sleep, an already-released touch wake is treated as a short
+touch; a false wake could therefore change the lamp mode. A detected deep-sleep
+wake touch's duration includes Arduino startup time, but not the entire
+ROM/bootloader wake time. Wake gestures are sampled before network work resumes,
+until release or the five-second provisioning threshold. If touch sampling is
+delayed, gesture classification uses the verified hold duration instead of
+assuming the touch continued throughout the gap. A hold near a threshold, or
+one interrupted by a long sampling delay, may therefore be classified as a
+shorter gesture. Wake sensitivity and possible startup flashes must be tested
+on the assembled device.
 
 ## First-time setup
 
@@ -115,15 +140,13 @@ animations, and feedback. At 0%, even feedback flashes are dark. Enter only
 the credentials to change; blank fields retain their saved values. A saved
 Wi-Fi password cannot be cleared by leaving the field blank.
 
-Under **Pokročilé nastavení**, select one of 13 light animations. **Přehrát**
+Under **Pokročilé nastavení**, select one of 12 light animations. **Přehrát**
 (Play) previews it until **Zastavit** (Stop), another preview, **Použít**
 (Apply), or leaving provisioning. **Použít** immediately saves the selection
 for incoming messages; the main save button does not save the selected
 animation. Preview uses the saved brightness, so it is dark at 0%. A preview
 temporarily overrides a running message animation without cancelling its
 cycle; the cycle resumes at its current phase when the preview stops.
-**Světelná píseň** is a three-minute composition inspired by **Dotek na
-dálku**; it loops in previews and follows the normal message light schedule.
 **Ohňostroj!** is a five-second repeating sequence of quick warm and cold
 flashes with fading sparks.
 Selections of retained animations from earlier firmware are preserved.

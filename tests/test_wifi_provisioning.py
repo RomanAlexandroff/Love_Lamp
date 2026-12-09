@@ -62,7 +62,8 @@ public:
     void onEvent(std::function<void(arduino_event_id_t, arduino_event_info_t)>) {}
     void persistent(bool) {}
     void setAutoReconnect(bool) {}
-    bool mode(int) { return true; }
+    int current_mode = WIFI_OFF;
+    bool mode(int value) { current_mode = value; return true; }
     void setSleep(bool) {}
     void begin(const char *, const char *) { associations++; }
     bool softAP(const char *name, const char *password, int, int, int limit) {
@@ -130,6 +131,19 @@ int brightness_saves = 0;
 uint32_t saved_sensitivity = 100, current_sensitivity = 100;
 uint32_t saved_duration = 900, current_duration = 900;
 bool touch_save_ok = true;
+bool dark_wakeup = false, animation_active = false, network_needed = false;
+bool lit_wakeup = false;
+bool animation_illuminated = false;
+bool animation_dark_sleep_wakeup() { return dark_wakeup; }
+bool lamp_lit_deep_sleep_wakeup() { return lit_wakeup; }
+bool animation_is_active() { return animation_active; }
+bool animation_is_illuminated() { return animation_illuminated; }
+bool telegram_network_needed() { return network_needed; }
+bool ota_due = false;
+bool ota_network_needed() { return ota_due; }
+bool frequency_ok = true;
+bool power_network_frequency() { return frequency_ok; }
+void power_idle_frequency() {}
 uint8_t selected_animation = 0, preview_animation = 0;
 bool preview_active = false, animation_save_ok = true;
 String saved_ssid, saved_password, saved_token, saved_chat;
@@ -327,6 +341,72 @@ int main()
     dns_ok = false;
     assert(!wifi_start_provisioning());
     assert(!wifi_provisioning_is_active());
+    credentials = true;
+    dark_wakeup = true;
+    animation_active = true;
+    animation_illuminated = false;
+    network_needed = true;
+    association_pending = false;
+    next_association_attempt_at = 0;
+    int associations = WiFi.associations;
+    assert(wifi_begin() && WiFi.current_mode == WIFI_OFF);
+    wifi_update();
+    assert(WiFi.associations == associations);
+    animation_illuminated = true;
+    network_needed = false;
+    wifi_update();
+    assert(WiFi.associations == associations);
+    network_needed = true;
+    wifi_update();
+    assert(WiFi.associations == associations + 1);
+    association_pending = false;
+    animation_active = false;
+    network_needed = false;
+    wifi_update();
+    assert(WiFi.associations == associations + 2);
+    association_pending = false;
+    assert(wifi_stop_for_sleep());
+    wifi_defer_after_light_sleep();
+    associations = WiFi.associations;
+    wifi_update();
+    assert(WiFi.associations == associations);
+    ota_due = true;
+    wifi_update();
+    assert(WiFi.associations == associations + 1);
+    ota_due = false;
+    association_pending = false;
+    assert(wifi_stop_for_sleep());
+    wifi_defer_after_light_sleep();
+    associations = WiFi.associations;
+    wifi_update();
+    assert(WiFi.associations == associations);
+    network_needed = true;
+    wifi_update();
+    assert(WiFi.associations == associations + 1);
+    association_pending = false;
+    network_needed = false;
+    lit_wakeup = true;
+    assert(wifi_begin() && WiFi.current_mode == WIFI_OFF);
+    associations = WiFi.associations;
+    wifi_update();
+    assert(WiFi.associations == associations);
+    network_needed = true;
+    wifi_update();
+    assert(WiFi.associations == associations + 1);
+    association_pending = false;
+    frequency_ok = false;
+    associations = WiFi.associations;
+    next_association_attempt_at = 0;
+    wifi_update();
+    assert(WiFi.associations == associations);
+    assert(!wifi_start_provisioning());
+    now += 29999;
+    wifi_update();
+    assert(WiFi.associations == associations);
+    frequency_ok = true;
+    now++;
+    wifi_update();
+    assert(WiFi.associations == associations + 1);
 }
 """)
             subprocess.run(

@@ -218,7 +218,13 @@ bool fail_persistence = false;
 int errors = 0;
 t_lamp_mode mode = lamp_mode_off;
 bool animated = false, feedback = false, battery_valid = true;
+bool illuminated = true;
+bool dark_wakeup = false;
+bool lit_wakeup = false;
+bool animation_dark_sleep_wakeup() { return dark_wakeup; }
+bool lamp_lit_deep_sleep_wakeup() { return lit_wakeup; }
 int battery = 1234;
+int battery_reads = 0;
 uint8_t brightness = 75;
 uint32_t offset = 0;
 String pending_reply;
@@ -247,9 +253,11 @@ bool settings_remove_acknowledgement()
 t_lamp_mode lamp_get_mode() { return mode; }
 uint8_t lamp_get_brightness() { return brightness; }
 bool animation_is_active() { return animated; }
+bool animation_is_illuminated() { return illuminated; }
 bool animation_feedback_is_active() { return feedback; }
 bool battery_get_raw(int *value)
-{ if (!battery_valid) return false; *value = battery; return true; }
+{ battery_reads++; if (!battery_valid) return false;
+  *value = battery; return true; }
 
 void worker_once()
 {
@@ -303,13 +311,17 @@ int main()
     assert(posts == posts_before_reply + 1 && !pending_reply.isEmpty());
     post_fails = false;
     now += 30000;
+    assert(!telegram_prepare_sleep(false));
     worker_once();
     assert(posts == posts_before_reply + 2 && pending_reply.isEmpty());
 
     updates = {{10, 123, "/status"}};
+    assert(battery_reads == 0);
     assert(telegram_poll_updates(false));
+    assert(battery_reads == 1);
     assert(offset == 11);
-    assert(last_body.find("chat_id=123&text=Firmware%3A%200.1.0") == 0);
+    assert(last_body.find(String("chat_id=123&text=Firmware%3A%20") +
+        lamp_config::firmware_version) == 0);
     assert(last_body.find("System%20time%3A%202023-11-14%2022%3A13%3A20%20UTC")
         != String::npos);
     assert(last_body.find("Wi-Fi%20SSID%3A%20Home%20Wi-Fi") != String::npos);
@@ -342,7 +354,9 @@ int main()
     updates = {{11, 999, "/status"}, {12, 123, "/unknown"},
                {13, 123, "/ota"}, {14, 123, "hello"}};
     int previous_posts = posts;
+    int previous_reads = battery_reads;
     assert(telegram_poll_updates(false));
+    assert(battery_reads == previous_reads);
     assert(offset == 15 && posts == previous_posts + 1);
     assert(uxQueueMessagesWaiting(ota_queue) == 1);
     assert(uxQueueMessagesWaiting(incoming_queue) == 1);
@@ -354,6 +368,45 @@ int main()
     post_fails = false;
     assert(telegram_poll_updates(false));
     assert(offset == 16);
+
+    // A due poll must wait through a dark phase, then run in the light.
+    updates = {{16, 123, "hello"}};
+    animated = true;
+    illuminated = false;
+    telegram_update(true);
+    last_poll_at = now - lamp_config::telegram_poll_interval_ms;
+    try { telegram_worker(nullptr); } catch (const StopWorker &) {}
+    assert(offset == 16);
+    illuminated = true;
+    telegram_update(true);
+    try { telegram_worker(nullptr); } catch (const StopWorker &) {}
+    assert(offset == 17);
+
+    // A dark-sleep wake retains the remaining poll interval.
+    now = 1000;
+    dark_wakeup = true;
+    next_poll_us = esp_rtc_get_time_us() + 200000000;
+    assert(telegram_begin());
+    assert(!telegram_network_needed());
+    telegram_update(true);
+    try { telegram_worker(nullptr); } catch (const StopWorker &) {}
+    assert(millis() - last_poll_at < lamp_config::telegram_poll_interval_ms);
+    now += 200000;
+    assert(telegram_network_needed());
+    poll_attempted = true;
+    assert(!telegram_prepare_sleep(true));
+    assert(telegram_sleep_interval_us() == 30000000);
+    updates = {};
+    try { telegram_worker(nullptr); } catch (const StopWorker &) {}
+    assert(next_poll_us > esp_rtc_get_time_us());
+    dark_wakeup = false;
+    lit_wakeup = true;
+    next_poll_us = esp_rtc_get_time_us() + 200000000;
+    assert(telegram_begin());
+    assert(telegram_sleep_interval_us() == 200000000);
+    now += 200000;
+    assert(telegram_network_needed());
+    assert(!telegram_prepare_sleep(true));
 }
 """)
             subprocess.run(

@@ -4,6 +4,7 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <atomic>
 #include <esp_rtc_time.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -27,8 +28,6 @@ typedef struct s_telegram_device_state
 	uint8_t brightness;
 	bool animation_active;
 	bool feedback_active;
-	bool battery_valid;
-	int battery_raw;
 } t_telegram_device_state;
 
 constexpr char animation_acknowledgement[] =
@@ -99,6 +98,7 @@ QueueHandle_t device_state_queue = nullptr;
 SemaphoreHandle_t worker_mutex = nullptr;
 RTC_DATA_ATTR uint64_t next_poll_us = 0;
 volatile bool wifi_ready = false;
+std::atomic<bool> poll_allowed(false);
 bool poll_attempted = false;
 bool telegram_initialized = false;
 uint32_t last_poll_at = 0;
@@ -147,7 +147,8 @@ void telegram_worker(void *context)
 					next_reply_attempt_at = millis();
 			}
 
-			if (!settings_telegram_updates_initialized())
+			if (poll_allowed.load() &&
+				!settings_telegram_updates_initialized())
 			{
 				if (static_cast<int32_t>(millis() - next_initial_poll_at) >= 0)
 				{
@@ -162,7 +163,9 @@ void telegram_worker(void *context)
 							lamp_config::telegram_poll_interval_ms) * 1000;
 				}
 			}
-			else if (millis() - last_poll_at >=
+			else if (poll_allowed.load() &&
+				settings_telegram_updates_initialized() &&
+				millis() - last_poll_at >=
 				lamp_config::telegram_poll_interval_ms)
 			{
 				last_poll_at = millis();
@@ -395,6 +398,7 @@ bool telegram_send_device_status(void)
 	char number[32];
 	String text;
 	const char *light;
+	int battery_raw;
 
 	if (device_state_queue == nullptr ||
 		xQueuePeek(device_state_queue, &state, 0) != pdTRUE)
@@ -425,9 +429,9 @@ bool telegram_send_device_status(void)
 	else
 		text += "disconnected\nWi-Fi signal: unavailable";
 	text += "\nBattery: ";
-	if (state.battery_valid)
+	if (battery_get_raw(&battery_raw))
 	{
-		snprintf(number, sizeof(number), "%d (raw 12-bit ADC)", state.battery_raw);
+		snprintf(number, sizeof(number), "%d (raw 12-bit ADC)", battery_raw);
 		text += number;
 	}
 	else
@@ -535,6 +539,8 @@ String telegram_encode_url(const String &value)
 bool telegram_begin(void)
 {
 	BaseType_t created;
+	uint64_t now;
+	uint64_t remaining_ms;
 
 	telegram_initialized = settings_has_telegram_credentials();
 	incoming_queue = xQueueCreate(8, sizeof(uint8_t));
@@ -578,6 +584,20 @@ bool telegram_begin(void)
 	}
 
 	last_poll_at = millis() - lamp_config::telegram_poll_interval_ms;
+	poll_attempted = false;
+	now = esp_rtc_get_time_us();
+	if ((animation_dark_sleep_wakeup() || lamp_lit_deep_sleep_wakeup()) &&
+		next_poll_us != 0)
+	{
+		remaining_ms = 0;
+		if (next_poll_us > now)
+			remaining_ms = (next_poll_us - now + 999) / 1000;
+		if (remaining_ms > lamp_config::telegram_poll_interval_ms)
+			remaining_ms = lamp_config::telegram_poll_interval_ms;
+		last_poll_at = millis() -
+			(lamp_config::telegram_poll_interval_ms - remaining_ms);
+		poll_attempted = true;
+	}
 	next_initial_poll_at = millis();
 	next_reply_attempt_at = millis();
 	next_acknowledgement_attempt_at = millis();
@@ -610,8 +630,7 @@ void telegram_update(bool network_ready)
 	state.brightness = lamp_get_brightness();
 	state.animation_active = animation_is_active();
 	state.feedback_active = animation_feedback_is_active();
-	state.battery_raw = 0;
-	state.battery_valid = battery_get_raw(&state.battery_raw);
+	poll_allowed.store(!state.animation_active || animation_is_illuminated());
 	if (device_state_queue != nullptr &&
 		xQueueOverwrite(device_state_queue, &state) != pdTRUE)
 		diagnostics_log(
@@ -699,11 +718,14 @@ bool telegram_prepare_sleep(bool require_poll)
 		xSemaphoreTake(worker_mutex, 0) != pdTRUE)
 		return (false);
 	if ((require_poll && settings_has_telegram_credentials() &&
-			!poll_attempted) ||
+			(!poll_attempted || esp_rtc_get_time_us() >= next_poll_us)) ||
 		(wifi_ready && telegram_initialized &&
 			settings_pending_acknowledgements() > 0 &&
 			static_cast<int32_t>(
 				millis() - next_acknowledgement_attempt_at) >= 0) ||
+		(wifi_ready && telegram_initialized &&
+			!settings_pending_reply().isEmpty() &&
+			static_cast<int32_t>(millis() - next_reply_attempt_at) >= 0) ||
 		uxQueueMessagesWaiting(incoming_queue) != 0 ||
 		uxQueueMessagesWaiting(reply_queue) != 0 ||
 		uxQueueMessagesWaiting(ota_queue) != 0)
@@ -729,6 +751,16 @@ uint64_t telegram_sleep_interval_us(void)
 			lamp_config::telegram_poll_interval_ms) * 1000);
 	now = esp_rtc_get_time_us();
 	if (now >= next_poll_us)
-		return (1000);
+		return (30'000'000);
 	return (next_poll_us - now);
+}
+
+bool telegram_network_needed(void)
+{
+	if (!settings_pending_reply().isEmpty() ||
+		settings_pending_acknowledgements() > 0)
+		return (true);
+	if (!settings_has_telegram_credentials())
+		return (false);
+	return (next_poll_us == 0 || esp_rtc_get_time_us() >= next_poll_us);
 }
