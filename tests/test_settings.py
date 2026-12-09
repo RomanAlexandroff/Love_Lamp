@@ -40,9 +40,10 @@ extern int missing_string_reads;
 extern bool fail_uint_write;
 extern bool fail_uchar_write;
 extern bool fail_string_write;
+extern std::map<std::string, uint32_t> stored_integers;
 class Preferences {
     std::map<std::string, std::string> strings;
-    std::map<std::string, uint32_t> integers;
+    std::map<std::string, uint32_t> &integers = stored_integers;
 public:
     bool begin(const char *, bool) { return true; }
     bool isKey(const char *key) {
@@ -87,7 +88,10 @@ public:
 """)
             (path / "test.cpp").write_text("""
 #include <cassert>
+#include <map>
+#include <string>
 #include "firmware.h"
+std::map<std::string, uint32_t> stored_integers;
 int missing_string_reads = 0;
 bool fail_uint_write = false;
 bool fail_uchar_write = false;
@@ -100,13 +104,23 @@ int main()
     uint32_t baseline = 0;
     assert(settings_begin());
     assert(settings_animation() == 0);
-    assert(!settings_set_animation(30));
-    assert(settings_set_animation(29));
-    assert(settings_begin() && settings_animation() == 29);
+    stored_integers["animation"] = 19;
+    assert(settings_animation() == 6);
+    stored_integers["animation"] = 29;
+    assert(settings_animation() == 10);
+    stored_integers["animation"] = 1;
+    assert(settings_animation() == 0);
+    stored_integers["animation"] = 255;
+    assert(settings_animation() == 0);
+    assert(!settings_set_animation(13));
+    assert(settings_set_animation(11));
+    assert(settings_begin() && settings_animation() == 11);
     fail_uchar_write = true;
     assert(!settings_set_animation(2));
-    assert(settings_animation() == 29);
+    assert(settings_animation() == 11);
     fail_uchar_write = false;
+    assert(settings_set_animation(12));
+    assert(settings_begin() && settings_animation() == 12);
     assert(!settings_touch_baseline(&baseline));
     assert(settings_set_touch_baseline(1000));
     assert(!settings_set_touch_baseline(2000));

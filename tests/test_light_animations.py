@@ -162,7 +162,7 @@ void settings_set_communication_cycle(bool active, uint64_t start)
 { stored_active = active; stored_start = start; }
 uint8_t settings_animation() { return saved_animation; }
 bool settings_set_animation(uint8_t value)
-{ if (!animation_save_ok || value >= 30) return false;
+{ if (!animation_save_ok || value >= lamp_config::animation_count) return false;
   saved_animation = value; return true; }
 uint8_t settings_brightness() { return brightness; }
 bool settings_set_brightness(uint8_t value)
@@ -289,11 +289,11 @@ int main()
     assert(animation_is_active());
 
     // Preview does not cancel or persist the real communication cycle.
-    assert(animation_count() == 30);
+    assert(animation_count() == 13);
     for (uint8_t i = 0; i < animation_count(); ++i)
         assert(animation_name(i) != nullptr);
-    assert(animation_name(30) == nullptr);
-    assert(!animation_preview_start(30));
+    assert(animation_name(13) == nullptr);
+    assert(!animation_preview_start(13));
     assert(animation_preview_start(1));
     now += 3600000;
     assert(animation_get_levels(&warm, &cold));
@@ -301,14 +301,14 @@ int main()
     assert(animation_preview_start(2) && g_preview_animation == 2);
     animation_preview_stop();
     assert(!g_preview_active && animation_is_active() && stored_active);
-    assert(animation_preview_start(3));
+    assert(animation_preview_start(1));
     animation_save_ok = false;
-    assert(!animation_select(3));
+    assert(!animation_select(1));
     assert(!g_preview_active && saved_animation == 0);
     animation_save_ok = true;
-    assert(animation_select(3) && saved_animation == 3);
+    assert(animation_select(1) && saved_animation == 1);
     animation_begin();
-    assert(g_selected_animation == 3);
+    assert(g_selected_animation == 1);
     animation_get_levels(&warm, &cold);
     assert(warm == 15 && cold == 5);
     now += 1600;
@@ -329,6 +329,62 @@ int main()
         assert(warm == first_warm && cold == first_cold);
     }
     animation_preview_stop();
+
+    // Fireworks include quick bursts, fading sparks and a dark pause.
+    now = 0;
+    assert(animation_preview_start(12));
+    animation_get_levels(&warm, &cold);
+    assert(warm == 0 && cold == 0 && saved_animation == 0);
+    now = 180;
+    animation_get_levels(&warm, &cold);
+    assert(warm == 255 && cold == 175);
+    now = 600;
+    animation_get_levels(&warm, &cold);
+    assert(warm == 10 && cold == 10);
+    now = 840;
+    animation_get_levels(&warm, &cold);
+    assert(warm == 0 && cold == 0);
+    now = 1060;
+    animation_get_levels(&warm, &cold);
+    assert(warm == 110 && cold == 255);
+    now = 5000;
+    animation_get_levels(&warm, &cold);
+    assert(warm == 0 && cold == 0);
+    assert(animation_select(12) && saved_animation == 12);
+    animation_begin();
+    assert(g_selected_animation == 12);
+
+    // The song has varied phrases over three minutes and loops seamlessly.
+    now = 0;
+    assert(animation_preview_start(11));
+    animation_get_levels(&warm, &cold);
+    assert(warm == 35 && cold == 35);
+    now = 7500;
+    animation_get_levels(&warm, &cold);
+    assert(warm != 35 || cold != 35);
+    now = 179999;
+    animation_get_levels(&warm, &cold);
+    assert(warm >= 34 && warm <= 36 && cold >= 34 && cold <= 36);
+    now = 180000;
+    animation_get_levels(&warm, &cold);
+    assert(warm == 35 && cold == 35);
+    animation_preview_stop();
+    now = 1000;
+    assert(animation_select(11));
+    animation_start();
+    g_animation.epoch_timing = false;
+    now = 8500;
+    animation_update();
+    animation_get_levels(&warm, &cold);
+    assert(warm != 35 || cold != 35);
+    now = 181000;
+    animation_update();
+    animation_get_levels(&warm, &cold);
+    assert(!animation_is_illuminated() && warm == 0 && cold == 0);
+    now = 301000;
+    animation_update();
+    animation_get_levels(&warm, &cold);
+    assert(animation_is_illuminated() && (warm != 0 || cold != 0));
 
     // Restore from the saved synchronized start time, not a repeating offset.
     clock_now = stored_start + 179;

@@ -41,43 +41,68 @@ typedef struct s_light_pattern
 	uint8_t cold[5];
 } t_light_pattern;
 
+static constexpr uint8_t song_animation_index = 11;
+static constexpr uint32_t song_duration_ms = 180000;
+static constexpr uint8_t fireworks_animation_index = 12;
+static constexpr uint32_t fireworks_duration_ms = 5000;
+static constexpr uint32_t fireworks_tick_ms = 20;
+
 static const t_light_pattern g_patterns[] = {
 	{"Tlukot srdce", 1200, {0}, {0}},
-	{"Něžný dech", 6000, {20, 120, 210, 120, 20}, {5, 25, 45, 25, 5}},
-	{"Objetí", 8000, {45, 130, 230, 230, 130}, {20, 55, 85, 85, 55}},
 	{"Polibek", 4000, {15, 170, 45, 220, 15}, {5, 35, 10, 55, 5}},
-	{"Zamilovaný úsvit", 12000, {20, 65, 130, 200, 245}, {5, 10, 30, 65, 120}},
-	{"Večerní něha", 14000, {220, 180, 125, 75, 35}, {100, 65, 35, 15, 5}},
 	{"Tanec duší", 9000, {190, 90, 35, 90, 190}, {35, 90, 190, 90, 35}},
-	{"Společná cesta", 11000, {50, 110, 180, 110, 50}, {50, 110, 180, 110, 50}},
 	{"Jiskra lásky", 5000, {30, 60, 200, 75, 35}, {5, 15, 95, 25, 10}},
-	{"Hřejivá vzpomínka", 10000,
-		{100, 145, 180, 145, 100}, {12, 25, 40, 25, 12}},
-	{"Měsíční pohlazení", 13000,
-		{15, 35, 60, 35, 15}, {80, 145, 210, 145, 80}},
-	{"Dva světy", 10000, {210, 150, 45, 45, 150}, {45, 45, 150, 210, 150}},
-	{"Tiché vyznání", 9000, {25, 50, 105, 165, 105}, {10, 20, 35, 55, 35}},
 	{"Vlny něhy", 8000, {60, 165, 220, 165, 60}, {100, 45, 30, 45, 100}},
-	{"Stesk", 15000, {35, 80, 145, 80, 35}, {100, 140, 180, 140, 100}},
-	{"Touha", 7000, {25, 85, 200, 235, 70}, {0, 10, 35, 65, 10}},
 	{"Motýli v břiše", 5500, {30, 145, 65, 185, 55}, {25, 60, 100, 45, 20}},
-	{"Pod hvězdami", 12000, {20, 35, 70, 30, 45}, {55, 95, 160, 75, 105}},
-	{"Zlatá hodinka", 16000, {160, 195, 230, 195, 160}, {30, 50, 80, 50, 30}},
 	{"Dotek na dálku", 7500, {35, 165, 80, 35, 80}, {35, 80, 165, 80, 35}},
 	{"Klidné srdce", 10000, {40, 125, 80, 155, 40}, {10, 30, 20, 40, 10}},
 	{"Příliv lásky", 14000, {20, 55, 110, 180, 235}, {20, 35, 55, 80, 110}},
 	{"Dvě srdce", 6500, {20, 190, 45, 155, 20}, {5, 35, 15, 55, 5}},
-	{"Sladký sen", 18000, {50, 90, 145, 100, 60}, {75, 115, 150, 115, 75}},
-	{"V objetí světla", 8500, {90, 160, 220, 160, 90}, {90, 130, 180, 130, 90}},
-	{"Plamínek", 6000, {135, 175, 150, 205, 160}, {15, 30, 20, 45, 25}},
-	{"Jemná vášeň", 9000, {35, 120, 225, 160, 70}, {5, 20, 55, 25, 10}},
-	{"Ranní polibek", 10500, {40, 120, 220, 175, 80}, {20, 70, 130, 90, 30}},
-	{"Důvěra", 15000, {70, 110, 150, 110, 70}, {70, 110, 150, 110, 70}},
-	{"Navždy spolu", 20000, {80, 150, 220, 150, 80}, {140, 90, 55, 90, 140}}
+	{"Navždy spolu", 20000, {80, 150, 220, 150, 80}, {140, 90, 55, 90, 140}},
+	{"Světelná píseň", song_duration_ms, {0}, {0}},
+	{"Ohňostroj!", fireworks_duration_ms, {0}, {0}}
+};
+
+typedef struct s_light_frame
+{
+	uint8_t tick;
+	uint8_t warm;
+	uint8_t cold;
+} t_light_frame;
+
+static constexpr t_light_frame g_song[] = {
+	{0, 35, 35}, {4, 100, 58}, {8, 160, 80}, {12, 95, 125},
+	{16, 55, 165}, {20, 85, 100}, {24, 40, 55}, {27, 105, 50},
+	{30, 175, 85}, {34, 120, 110}, {38, 65, 155}, {42, 45, 80},
+	{46, 80, 45}, {50, 145, 65}, {53, 190, 105}, {57, 110, 150},
+	{61, 55, 185}, {65, 85, 130}, {69, 45, 75}, {73, 100, 45},
+	{77, 165, 70}, {80, 125, 95}, {84, 70, 145}, {88, 100, 180},
+	{92, 55, 120}, {96, 35, 55}, {100, 75, 65}, {104, 140, 95},
+	{107, 195, 115}, {111, 130, 155}, {115, 80, 200}, {119, 45, 130},
+	{123, 80, 85}, {127, 150, 60}, {130, 205, 95}, {134, 140, 125},
+	{138, 75, 185}, {142, 110, 145}, {146, 55, 95}, {150, 95, 60},
+	{154, 165, 85}, {158, 115, 135}, {162, 65, 165}, {166, 50, 105},
+	{170, 95, 70}, {174, 75, 85}, {177, 50, 60}, {180, 35, 35}
+};
+
+static constexpr t_light_frame g_fireworks[] = {
+	{0, 0, 0}, {5, 18, 5}, {9, 255, 175}, {15, 110, 70},
+	{20, 50, 35}, {24, 110, 35}, {30, 10, 10}, {42, 0, 0},
+	{49, 8, 30}, {53, 110, 255}, {60, 45, 120}, {65, 130, 200},
+	{72, 15, 45}, {82, 0, 0}, {94, 30, 15}, {100, 255, 230},
+	{106, 120, 80}, {111, 30, 100}, {115, 190, 230}, {121, 30, 50},
+	{130, 160, 100}, {136, 30, 20}, {150, 0, 0}, {170, 20, 40},
+	{174, 180, 255}, {180, 80, 110}, {184, 155, 180}, {192, 25, 30},
+	{200, 0, 0}, {212, 40, 15}, {216, 255, 150}, {223, 80, 55},
+	{228, 140, 90}, {236, 15, 10}, {250, 0, 0}
 };
 
 static_assert(sizeof(g_patterns) / sizeof(g_patterns[0]) ==
 	lamp_config::animation_count, "Animation count mismatch");
+static_assert(g_song[sizeof(g_song) / sizeof(g_song[0]) - 1].tick * 1000 ==
+	song_duration_ms, "Song duration mismatch");
+static_assert(g_fireworks[sizeof(g_fireworks) / sizeof(g_fireworks[0]) - 1].tick *
+	fireworks_tick_ms == fireworks_duration_ms, "Fireworks duration mismatch");
 
 static void animation_choose_color(void)
 {
@@ -102,6 +127,28 @@ static uint8_t animation_interpolate(
 	return (static_cast<uint8_t>(
 		from + difference * static_cast<int32_t>(elapsed) /
 			static_cast<int32_t>(duration)));
+}
+
+static void animation_frame_levels(const t_light_frame *frames,
+	uint32_t tick_ms, uint32_t duration_ms, uint32_t started_at,
+	uint8_t *warm, uint8_t *cold)
+{
+	uint32_t phase;
+	uint32_t start;
+	uint32_t duration;
+	size_t index;
+
+	phase = (millis() - started_at) % duration_ms;
+	index = 0;
+	while (phase >= static_cast<uint32_t>(frames[index + 1].tick) * tick_ms)
+		++index;
+	start = static_cast<uint32_t>(frames[index].tick) * tick_ms;
+	duration = static_cast<uint32_t>(
+		frames[index + 1].tick - frames[index].tick) * tick_ms;
+	*warm = animation_interpolate(frames[index].warm, frames[index + 1].warm,
+		phase - start, duration);
+	*cold = animation_interpolate(frames[index].cold, frames[index + 1].cold,
+		phase - start, duration);
 }
 
 static uint8_t animation_heartbeat_level(void)
@@ -170,6 +217,18 @@ static void animation_pattern_levels(
 	uint32_t next;
 	uint32_t elapsed;
 
+	if (index == song_animation_index)
+	{
+		animation_frame_levels(
+			g_song, 1000, song_duration_ms, started_at, warm, cold);
+		return;
+	}
+	if (index == fireworks_animation_index)
+	{
+		animation_frame_levels(g_fireworks, fireworks_tick_ms,
+			fireworks_duration_ms, started_at, warm, cold);
+		return;
+	}
 	pattern = &g_patterns[index];
 	phase = ((millis() - started_at) % pattern->duration_ms) * 5;
 	segment = phase / pattern->duration_ms;

@@ -115,13 +115,19 @@ animations, and feedback. At 0%, even feedback flashes are dark. Enter only
 the credentials to change; blank fields retain their saved values. A saved
 Wi-Fi password cannot be cleared by leaving the field blank.
 
-Under **Pokročilé nastavení**, select one of 30 light animations. **Přehrát**
+Under **Pokročilé nastavení**, select one of 13 light animations. **Přehrát**
 (Play) previews it until **Zastavit** (Stop), another preview, **Použít**
 (Apply), or leaving provisioning. **Použít** immediately saves the selection
 for incoming messages; the main save button does not save the selected
 animation. Preview uses the saved brightness, so it is dark at 0%. A preview
 temporarily overrides a running message animation without cancelling its
 cycle; the cycle resumes at its current phase when the preview stops.
+**Světelná píseň** is a three-minute composition inspired by **Dotek na
+dálku**; it loops in previews and follows the normal message light schedule.
+**Ohňostroj!** is a five-second repeating sequence of quick warm and cold
+flashes with fading sparks.
+Selections of retained animations from earlier firmware are preserved.
+If an earlier selection was removed, the original heartbeat is used instead.
 
 The touch sensitivity slider ranges from 50% to 150%, with the original 6%
 baseline threshold (minimum 40 raw counts) at 100%. Higher sensitivity lowers

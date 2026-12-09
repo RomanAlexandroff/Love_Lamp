@@ -9,6 +9,13 @@ namespace
 	constexpr char password_key[] = "wifi_pw";
 	constexpr char token_key[] = "tg_token";
 	constexpr char chat_key[] = "tg_chat";
+	constexpr char animation_key[] = "animation_v2";
+	constexpr uint8_t removed_animation = 255;
+	constexpr uint8_t legacy_animations[] = {
+		0, 255, 255, 1, 255, 255, 2, 255, 3, 255,
+		255, 255, 255, 4, 255, 255, 5, 255, 255, 6,
+		7, 8, 9, 255, 255, 255, 255, 255, 255, 10
+	};
 	constexpr char provisioning_alphabet[] =
 		"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 	constexpr size_t provisioning_alphabet_length =
@@ -388,9 +395,20 @@ uint8_t settings_animation(void)
 {
 	uint8_t value;
 
-	if (!g_settings_ready || !g_preferences.isKey("animation"))
+	if (!g_settings_ready)
 		return (0);
-	value = g_preferences.getUChar("animation", 0);
+	if (g_preferences.isKey(animation_key))
+		value = g_preferences.getUChar(animation_key, 0);
+	else if (g_preferences.isKey("animation"))
+	{
+		value = g_preferences.getUChar("animation", 0);
+		if (value < sizeof(legacy_animations))
+			value = legacy_animations[value];
+		else
+			value = removed_animation;
+	}
+	else
+		return (0);
 	if (value >= lamp_config::animation_count)
 	{
 		diagnostics_log(
@@ -403,7 +421,7 @@ uint8_t settings_animation(void)
 bool settings_set_animation(uint8_t animation)
 {
 	if (!g_settings_ready || animation >= lamp_config::animation_count ||
-		g_preferences.putUChar("animation", animation) == 0)
+		g_preferences.putUChar(animation_key, animation) == 0)
 	{
 		diagnostics_log(
 			diagnostic_error, "configuration", "Could not save animation");
