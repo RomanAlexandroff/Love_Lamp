@@ -63,6 +63,7 @@ void ota_request() {}
 void animation_start() {}
 void animation_update() {}
 bool animation_feedback_is_active() { return false; }
+bool animation_preview_is_active() { return false; }
 void ota_update(bool, bool) {}
 void power_update() {}
 void delay(uint32_t) {}
@@ -142,6 +143,8 @@ static uint32_t random_index = 0;
 static uint8_t output[10] = {};
 static uint8_t brightness = 100;
 static bool brightness_save_ok = true;
+static uint8_t saved_animation = 0;
+static bool animation_save_ok = true;
 uint32_t millis() { return now; }
 time_t fake_time(time_t *) { return clock_now; }
 uint32_t esp_random()
@@ -157,6 +160,10 @@ bool settings_communication_active() { return stored_active; }
 uint64_t settings_communication_started_at_epoch() { return stored_start; }
 void settings_set_communication_cycle(bool active, uint64_t start)
 { stored_active = active; stored_start = start; }
+uint8_t settings_animation() { return saved_animation; }
+bool settings_set_animation(uint8_t value)
+{ if (!animation_save_ok || value >= 30) return false;
+  saved_animation = value; return true; }
 uint8_t settings_brightness() { return brightness; }
 bool settings_set_brightness(uint8_t value)
 { if (!brightness_save_ok || value > 100) return false;
@@ -280,6 +287,48 @@ int main()
     }
     assert(!animation_feedback_is_active());
     assert(animation_is_active());
+
+    // Preview does not cancel or persist the real communication cycle.
+    assert(animation_count() == 30);
+    for (uint8_t i = 0; i < animation_count(); ++i)
+        assert(animation_name(i) != nullptr);
+    assert(animation_name(30) == nullptr);
+    assert(!animation_preview_start(30));
+    assert(animation_preview_start(1));
+    now += 3600000;
+    assert(animation_get_levels(&warm, &cold));
+    assert(animation_preview_is_active() && stored_active && saved_animation == 0);
+    assert(animation_preview_start(2) && g_preview_animation == 2);
+    animation_preview_stop();
+    assert(!g_preview_active && animation_is_active() && stored_active);
+    assert(animation_preview_start(3));
+    animation_save_ok = false;
+    assert(!animation_select(3));
+    assert(!g_preview_active && saved_animation == 0);
+    animation_save_ok = true;
+    assert(animation_select(3) && saved_animation == 3);
+    animation_begin();
+    assert(g_selected_animation == 3);
+    animation_get_levels(&warm, &cold);
+    assert(warm == 15 && cold == 5);
+    now += 1600;
+    animation_get_levels(&warm, &cold);
+    assert(warm == 45 && cold == 10);
+    saved_animation = 0;
+    for (uint8_t i = 1; i < animation_count(); ++i) {
+        uint8_t first_warm, first_cold;
+        uint8_t later_warm, later_cold;
+        now = 0;
+        assert(animation_preview_start(i));
+        animation_get_levels(&first_warm, &first_cold);
+        now = g_patterns[i].duration_ms * 2 / 5;
+        animation_get_levels(&later_warm, &later_cold);
+        assert(first_warm != later_warm || first_cold != later_cold);
+        now = g_patterns[i].duration_ms;
+        animation_get_levels(&warm, &cold);
+        assert(warm == first_warm && cold == first_cold);
+    }
+    animation_preview_stop();
 
     // Restore from the saved synchronized start time, not a repeating offset.
     clock_now = stored_start + 179;

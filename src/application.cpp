@@ -111,7 +111,8 @@ void application_loop(void)
 	animation_update();
 	application_apply_lamp_state();
 	ota_update(network_ready,
-		animation_is_active() || animation_feedback_is_active());
+		animation_is_active() || animation_feedback_is_active() ||
+			animation_preview_is_active());
 	power_update();
 	delay(2);
 }

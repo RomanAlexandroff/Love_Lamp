@@ -27,6 +27,57 @@ static uint8_t g_color_from_warm = 0;
 static uint8_t g_color_from_cold = 0;
 static uint8_t g_color_to_warm = 0;
 static uint8_t g_color_to_cold = 0;
+static uint8_t g_selected_animation = 0;
+static uint8_t g_preview_animation = 0;
+static bool g_preview_active = false;
+static uint32_t g_pattern_started_at = 0;
+static uint32_t g_preview_started_at = 0;
+
+typedef struct s_light_pattern
+{
+	const char *name;
+	uint32_t duration_ms;
+	uint8_t warm[5];
+	uint8_t cold[5];
+} t_light_pattern;
+
+static const t_light_pattern g_patterns[] = {
+	{"Tlukot srdce", 1200, {0}, {0}},
+	{"Něžný dech", 6000, {20, 120, 210, 120, 20}, {5, 25, 45, 25, 5}},
+	{"Objetí", 8000, {45, 130, 230, 230, 130}, {20, 55, 85, 85, 55}},
+	{"Polibek", 4000, {15, 170, 45, 220, 15}, {5, 35, 10, 55, 5}},
+	{"Zamilovaný úsvit", 12000, {20, 65, 130, 200, 245}, {5, 10, 30, 65, 120}},
+	{"Večerní něha", 14000, {220, 180, 125, 75, 35}, {100, 65, 35, 15, 5}},
+	{"Tanec duší", 9000, {190, 90, 35, 90, 190}, {35, 90, 190, 90, 35}},
+	{"Společná cesta", 11000, {50, 110, 180, 110, 50}, {50, 110, 180, 110, 50}},
+	{"Jiskra lásky", 5000, {30, 60, 200, 75, 35}, {5, 15, 95, 25, 10}},
+	{"Hřejivá vzpomínka", 10000,
+		{100, 145, 180, 145, 100}, {12, 25, 40, 25, 12}},
+	{"Měsíční pohlazení", 13000,
+		{15, 35, 60, 35, 15}, {80, 145, 210, 145, 80}},
+	{"Dva světy", 10000, {210, 150, 45, 45, 150}, {45, 45, 150, 210, 150}},
+	{"Tiché vyznání", 9000, {25, 50, 105, 165, 105}, {10, 20, 35, 55, 35}},
+	{"Vlny něhy", 8000, {60, 165, 220, 165, 60}, {100, 45, 30, 45, 100}},
+	{"Stesk", 15000, {35, 80, 145, 80, 35}, {100, 140, 180, 140, 100}},
+	{"Touha", 7000, {25, 85, 200, 235, 70}, {0, 10, 35, 65, 10}},
+	{"Motýli v břiše", 5500, {30, 145, 65, 185, 55}, {25, 60, 100, 45, 20}},
+	{"Pod hvězdami", 12000, {20, 35, 70, 30, 45}, {55, 95, 160, 75, 105}},
+	{"Zlatá hodinka", 16000, {160, 195, 230, 195, 160}, {30, 50, 80, 50, 30}},
+	{"Dotek na dálku", 7500, {35, 165, 80, 35, 80}, {35, 80, 165, 80, 35}},
+	{"Klidné srdce", 10000, {40, 125, 80, 155, 40}, {10, 30, 20, 40, 10}},
+	{"Příliv lásky", 14000, {20, 55, 110, 180, 235}, {20, 35, 55, 80, 110}},
+	{"Dvě srdce", 6500, {20, 190, 45, 155, 20}, {5, 35, 15, 55, 5}},
+	{"Sladký sen", 18000, {50, 90, 145, 100, 60}, {75, 115, 150, 115, 75}},
+	{"V objetí světla", 8500, {90, 160, 220, 160, 90}, {90, 130, 180, 130, 90}},
+	{"Plamínek", 6000, {135, 175, 150, 205, 160}, {15, 30, 20, 45, 25}},
+	{"Jemná vášeň", 9000, {35, 120, 225, 160, 70}, {5, 20, 55, 25, 10}},
+	{"Ranní polibek", 10500, {40, 120, 220, 175, 80}, {20, 70, 130, 90, 30}},
+	{"Důvěra", 15000, {70, 110, 150, 110, 70}, {70, 110, 150, 110, 70}},
+	{"Navždy spolu", 20000, {80, 150, 220, 150, 80}, {140, 90, 55, 90, 140}}
+};
+
+static_assert(sizeof(g_patterns) / sizeof(g_patterns[0]) ==
+	lamp_config::animation_count, "Animation count mismatch");
 
 static void animation_choose_color(void)
 {
@@ -69,12 +120,13 @@ static uint8_t animation_heartbeat_level(void)
 	return (0);
 }
 
-static void animation_communication_levels(uint8_t *warm, uint8_t *cold)
+static void animation_heartbeat_levels(
+	bool illuminated, uint8_t *warm, uint8_t *cold)
 {
 	uint32_t elapsed;
 	uint32_t heartbeat;
 
-	if (!animation_is_illuminated())
+	if (!illuminated)
 	{
 		g_color_running = false;
 		g_color_warm = 0;
@@ -109,6 +161,26 @@ static void animation_communication_levels(uint8_t *warm, uint8_t *cold)
 	*cold = g_color_cold * heartbeat / 255;
 }
 
+static void animation_pattern_levels(
+	uint8_t index, uint32_t started_at, uint8_t *warm, uint8_t *cold)
+{
+	const t_light_pattern *pattern;
+	uint32_t phase;
+	uint32_t segment;
+	uint32_t next;
+	uint32_t elapsed;
+
+	pattern = &g_patterns[index];
+	phase = ((millis() - started_at) % pattern->duration_ms) * 5;
+	segment = phase / pattern->duration_ms;
+	next = (segment + 1) % 5;
+	elapsed = phase % pattern->duration_ms;
+	*warm = animation_interpolate(pattern->warm[segment], pattern->warm[next],
+		elapsed, pattern->duration_ms);
+	*cold = animation_interpolate(pattern->cold[segment], pattern->cold[next],
+		elapsed, pattern->duration_ms);
+}
+
 static void animation_update_from_elapsed_time(uint32_t elapsed_ms)
 {
 	uint32_t period;
@@ -134,6 +206,9 @@ void animation_begin(void)
 	g_color_running = false;
 	g_color_warm = 0;
 	g_color_cold = 0;
+	g_preview_active = false;
+	g_selected_animation = settings_animation();
+	g_pattern_started_at = millis();
 	g_animation.active = settings_communication_active();
 	g_animation.cycle_started_at = millis();
 	g_animation.cycle_started_at_epoch =
@@ -149,6 +224,7 @@ void animation_start(void)
 	time_t now;
 
 	g_animation.active = true;
+	g_pattern_started_at = millis();
 	g_color_running = false;
 	g_color_warm = 0;
 	g_color_cold = 0;
@@ -284,8 +360,70 @@ bool animation_get_levels(uint8_t *warm, uint8_t *cold)
 		*warm = static_cast<uint8_t>(phase * 255 / 500);
 		return (true);
 	}
+	if (g_preview_active)
+	{
+		if (g_preview_animation == 0)
+			animation_heartbeat_levels(true, warm, cold);
+		else
+			animation_pattern_levels(
+				g_preview_animation, g_preview_started_at, warm, cold);
+		return (true);
+	}
 	if (!g_animation.active)
 		return (false);
-	animation_communication_levels(warm, cold);
+	if (g_selected_animation == 0)
+		animation_heartbeat_levels(animation_is_illuminated(), warm, cold);
+	else if (!animation_is_illuminated())
+	{
+		*warm = 0;
+		*cold = 0;
+	}
+	else
+		animation_pattern_levels(
+			g_selected_animation, g_pattern_started_at, warm, cold);
+	return (true);
+}
+
+uint8_t animation_count(void)
+{
+	return (lamp_config::animation_count);
+}
+
+const char *animation_name(uint8_t animation)
+{
+	if (animation >= lamp_config::animation_count)
+		return (nullptr);
+	return (g_patterns[animation].name);
+}
+
+bool animation_preview_start(uint8_t animation)
+{
+	if (animation >= lamp_config::animation_count)
+		return (false);
+	g_preview_animation = animation;
+	g_preview_started_at = millis();
+	g_color_running = false;
+	g_preview_active = true;
+	return (true);
+}
+
+void animation_preview_stop(void)
+{
+	g_preview_active = false;
+	g_color_running = false;
+}
+
+bool animation_preview_is_active(void)
+{
+	return (g_preview_active);
+}
+
+bool animation_select(uint8_t animation)
+{
+	animation_preview_stop();
+	if (!settings_set_animation(animation))
+		return (false);
+	g_selected_animation = animation;
+	g_pattern_started_at = millis();
 	return (true);
 }

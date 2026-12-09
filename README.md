@@ -115,6 +115,14 @@ animations, and feedback. At 0%, even feedback flashes are dark. Enter only
 the credentials to change; blank fields retain their saved values. A saved
 Wi-Fi password cannot be cleared by leaving the field blank.
 
+Under **Pokročilé nastavení**, select one of 30 light animations. **Přehrát**
+(Play) previews it until **Zastavit** (Stop), another preview, **Použít**
+(Apply), or leaving provisioning. **Použít** immediately saves the selection
+for incoming messages; the main save button does not save the selected
+animation. Preview uses the saved brightness, so it is dark at 0%. A preview
+temporarily overrides a running message animation without cancelling its
+cycle; the cycle resumes at its current phase when the preview stops.
+
 The touch sensitivity slider ranges from 50% to 150%, with the original 6%
 baseline threshold (minimum 40 raw counts) at 100%. Higher sensitivity lowers
 the threshold. **Apply** temporarily tests a setting while the portal remains
@@ -136,9 +144,9 @@ send a randomly selected Czech affectionate reply. A short touch also queues
 If offline, the confirmation is retained and retried when connectivity returns.
 The first illuminated phase lasts three minutes, followed by two minutes of
 darkness. Subsequent phases repeat one minute of light and two minutes of
-darkness. During each illuminated phase, a double heartbeat pulses the
-brightness while the warm/cold mix changes over randomized 2-8 second
-transitions. The cycle ends after 12 hours or a touch.
+darkness. During each illuminated phase, the selected animation plays. The
+default is the original double heartbeat with randomized warm/cold
+transitions. The cycle ends after 12 hours or a short or long touch.
 
 A long touch released before five seconds retains the reply behavior; a
 five-second hold opens provisioning without sending a reply or changing the

@@ -62,6 +62,8 @@ uint32_t settings_touch_sensitivity(void);
 bool settings_set_touch_sensitivity(uint32_t sensitivity);
 uint32_t settings_long_touch_duration(void);
 bool settings_set_long_touch_duration(uint32_t duration);
+uint8_t settings_animation(void);
+bool settings_set_animation(uint8_t animation);
 bool settings_save_network(const char *ssid,
 	const char *password,
 	const char *bot_token,
@@ -91,6 +93,12 @@ void animation_start_touch_feedback(void);
 void animation_start_provisioning_feedback(void);
 bool animation_feedback_is_active(void);
 bool animation_get_levels(uint8_t *warm, uint8_t *cold);
+uint8_t animation_count(void);
+const char *animation_name(uint8_t animation);
+bool animation_preview_start(uint8_t animation);
+void animation_preview_stop(void);
+bool animation_preview_is_active(void);
+bool animation_select(uint8_t animation);
 
 bool touch_begin(void);
 t_touch_event touch_poll(void);

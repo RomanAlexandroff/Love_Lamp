@@ -37,6 +37,9 @@ void wifi_handle_portal_root(void);
 void wifi_handle_portal_save(void);
 void wifi_handle_portal_cancel(void);
 void wifi_handle_touch_preview(void);
+void wifi_handle_animation_preview(void);
+void wifi_handle_animation_stop(void);
+void wifi_handle_animation_apply(void);
 bool wifi_portal_request_allowed(void);
 bool wifi_parse_number(const String &value, uint32_t *number);
 String wifi_provisioning_page(const String &status);
@@ -54,7 +57,7 @@ const char portal_style[] =
 	".status{padding:10px 12px;margin-bottom:16px;border-radius:8px;"
 	"background:#fdecec;color:#a02020;font-size:.9rem}"
 	"label{display:block;margin:14px 0 6px;font-weight:600;font-size:.95rem}"
-	"input[type=text],input[type=password],input[type=number]{width:100%;"
+	"input[type=text],input[type=password],input[type=number],select{width:100%;"
 	"padding:10px 12px;font-size:1rem;border:1px solid #d3d8e4;"
 	"border-radius:8px;background:#fafbfd;color:inherit}"
 	"input:focus{outline:2px solid #ff8fa8;border-color:#ff8fa8}"
@@ -208,6 +211,7 @@ void wifi_stop_provisioning_portal(void)
 		diagnostics_log(
 			diagnostic_error, "provisioning", "Could not stop setup AP");
 	portal_active = false;
+	animation_preview_stop();
 	touch_set_sensitivity(settings_touch_sensitivity());
 	if (!WiFi.mode(WIFI_STA))
 		diagnostics_log(diagnostic_error, "wifi", "Could not restore Wi-Fi");
@@ -244,6 +248,7 @@ void wifi_handle_portal_save(void)
 
 	if (!wifi_portal_request_allowed())
 		return;
+	animation_preview_stop();
 	if (!wifi_parse_number(portal_server.arg("brightness"), &brightness) ||
 		brightness > 100 ||
 		!wifi_parse_number(portal_server.arg("sensitivity"), &sensitivity) ||
@@ -294,6 +299,7 @@ void wifi_handle_portal_cancel(void)
 {
 	if (!wifi_portal_request_allowed())
 		return;
+	animation_preview_stop();
 	portal_server.send(
 		200, "text/html; charset=utf-8", wifi_message_page("Zrušeno."));
 	portal_exit_requested = true;
@@ -318,6 +324,55 @@ void wifi_handle_touch_preview(void)
 		"Použito pro vyzkoušení; uložením ji zachováte.");
 }
 
+void wifi_handle_animation_preview(void)
+{
+	uint32_t animation;
+
+	if (!wifi_portal_request_allowed())
+		return;
+	if (!wifi_parse_number(portal_server.arg("animation"), &animation) ||
+		animation >= animation_count() ||
+		!animation_preview_start(static_cast<uint8_t>(animation)))
+	{
+		portal_server.send(400, "text/plain; charset=utf-8",
+			"Neplatná animace.");
+		return;
+	}
+	portal_server.send(200, "text/plain; charset=utf-8",
+		"Ukázka se přehrává.");
+}
+
+void wifi_handle_animation_stop(void)
+{
+	if (!wifi_portal_request_allowed())
+		return;
+	animation_preview_stop();
+	portal_server.send(200, "text/plain; charset=utf-8", "Ukázka zastavena.");
+}
+
+void wifi_handle_animation_apply(void)
+{
+	uint32_t animation;
+
+	if (!wifi_portal_request_allowed())
+		return;
+	animation_preview_stop();
+	if (!wifi_parse_number(portal_server.arg("animation"), &animation) ||
+		animation >= animation_count())
+	{
+		portal_server.send(400, "text/plain; charset=utf-8",
+			"Neplatná animace.");
+		return;
+	}
+	if (!animation_select(static_cast<uint8_t>(animation)))
+	{
+		portal_server.send(500, "text/plain; charset=utf-8",
+			"Animaci se nepodařilo uložit.");
+		return;
+	}
+	portal_server.send(200, "text/plain; charset=utf-8", "Animace uložena.");
+}
+
 bool wifi_parse_number(const String &value, uint32_t *number)
 {
 	uint32_t parsed;
@@ -339,7 +394,10 @@ bool wifi_parse_number(const String &value, uint32_t *number)
 String wifi_provisioning_page(const String &status)
 {
 	String page;
+	uint8_t index;
+	uint8_t selected;
 
+	selected = settings_animation();
 	page = "<!doctype html><html lang='cs'><head><meta charset='utf-8'>"
 		   "<meta name='viewport' content='width=device-width,"
 		   "initial-scale=1'><title>Nastavení lampy</title>";
@@ -367,6 +425,26 @@ String wifi_provisioning_page(const String &status)
 	page += "' oninput=\"document.getElementById('brightness-value')"
 			".textContent=this.value+'%'\">"
 			"<details><summary>Pokročilé nastavení</summary>"
+			"<label for='animation'>Světelná animace</label>"
+			"<select id='animation'>";
+	for (index = 0; index < animation_count(); ++index)
+	{
+		page += "<option value='" + String(index) + "'";
+		if (index == selected)
+			page += " selected";
+		page += ">";
+		page += animation_name(index);
+		page += "</option>";
+	}
+	page += "</select><div class='row'>"
+			"<button type='button' class='secondary anim-button' "
+			"onclick=\"anim('preview')\">Přehrát</button>"
+			"<button type='button' class='secondary anim-button' "
+			"onclick=\"anim('stop')\">Zastavit</button>"
+			"<button type='button' class='secondary anim-button' "
+			"onclick=\"anim('apply')\">Použít</button></div>"
+			"<p class='small' id='anim-result' aria-live='polite'>"
+			"Použít uloží zvolenou animaci. Ukázka používá nastavený jas.</p>"
 			"<label for='sensitivity'>Citlivost dotyku: "
 			"<span id='sensitivity-value'>";
 	page += String(touch_get_sensitivity());
@@ -406,7 +484,18 @@ String wifi_provisioning_page(const String &status)
 			"</form><form method='post' action='/cancel'>"
 			"<button type='submit' class='cancel'>Zrušit</button></form>"
 			"<p class='footer'>The Love Lamp. Developed by Roman Alexandrov"
-			"</p></div></body></html>";
+			"</p></div><script>"
+			"async function anim(action){"
+			"let buttons=document.querySelectorAll('.anim-button');"
+			"buttons.forEach(b=>b.disabled=true);"
+			"try{let r=await fetch('/animation-'+action,{method:'POST',"
+			"headers:{'Content-Type':'application/x-www-form-urlencoded'},"
+			"body:'animation='+document.getElementById('animation').value});"
+			"document.getElementById('anim-result').textContent=await r.text();"
+			"}catch(e){document.getElementById('anim-result').textContent="
+			"'Požadavek se nezdařil.'}"
+			"finally{buttons.forEach(b=>b.disabled=false)}}"
+			"</script></body></html>";
 	return (page);
 }
 
@@ -437,6 +526,12 @@ bool wifi_begin(void)
 	portal_server.on("/save", HTTP_POST, []() { wifi_handle_portal_save(); });
 	portal_server.on(
 		"/touch-preview", HTTP_POST, []() { wifi_handle_touch_preview(); });
+	portal_server.on("/animation-preview", HTTP_POST,
+		[]() { wifi_handle_animation_preview(); });
+	portal_server.on("/animation-stop", HTTP_POST,
+		[]() { wifi_handle_animation_stop(); });
+	portal_server.on("/animation-apply", HTTP_POST,
+		[]() { wifi_handle_animation_apply(); });
 	portal_server.on(
 		"/cancel", HTTP_POST, []() { wifi_handle_portal_cancel(); });
 	portal_server.onNotFound([]() { wifi_handle_portal_root(); });

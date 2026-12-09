@@ -384,6 +384,34 @@ bool settings_set_long_touch_duration(uint32_t duration)
 	return (true);
 }
 
+uint8_t settings_animation(void)
+{
+	uint8_t value;
+
+	if (!g_settings_ready || !g_preferences.isKey("animation"))
+		return (0);
+	value = g_preferences.getUChar("animation", 0);
+	if (value >= lamp_config::animation_count)
+	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Invalid saved animation");
+		return (0);
+	}
+	return (value);
+}
+
+bool settings_set_animation(uint8_t animation)
+{
+	if (!g_settings_ready || animation >= lamp_config::animation_count ||
+		g_preferences.putUChar("animation", animation) == 0)
+	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Could not save animation");
+		return (false);
+	}
+	return (true);
+}
+
 bool settings_save_network(const char *ssid,
 	const char *password,
 	const char *bot_token,

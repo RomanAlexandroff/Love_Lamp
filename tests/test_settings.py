@@ -99,6 +99,14 @@ int main()
 {
     uint32_t baseline = 0;
     assert(settings_begin());
+    assert(settings_animation() == 0);
+    assert(!settings_set_animation(30));
+    assert(settings_set_animation(29));
+    assert(settings_begin() && settings_animation() == 29);
+    fail_uchar_write = true;
+    assert(!settings_set_animation(2));
+    assert(settings_animation() == 29);
+    fail_uchar_write = false;
     assert(!settings_touch_baseline(&baseline));
     assert(settings_set_touch_baseline(1000));
     assert(!settings_set_touch_baseline(2000));

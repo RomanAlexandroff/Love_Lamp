@@ -130,6 +130,8 @@ int brightness_saves = 0;
 uint32_t saved_sensitivity = 100, current_sensitivity = 100;
 uint32_t saved_duration = 900, current_duration = 900;
 bool touch_save_ok = true;
+uint8_t selected_animation = 0, preview_animation = 0;
+bool preview_active = false, animation_save_ok = true;
 String saved_ssid, saved_password, saved_token, saved_chat;
 uint32_t millis() { return now; }
 void configTime(int, int, const char *, const char *) {}
@@ -158,6 +160,16 @@ bool settings_set_touch_sensitivity(uint32_t value)
 uint32_t settings_long_touch_duration() { return saved_duration; }
 bool settings_set_long_touch_duration(uint32_t value)
 { if (!touch_save_ok) return false; saved_duration = value; return true; }
+uint8_t settings_animation() { return selected_animation; }
+uint8_t animation_count() { return 30; }
+const char *animation_name(uint8_t) { return "Animace"; }
+bool animation_preview_start(uint8_t value)
+{ if (value >= 30) return false; preview_active = true;
+  preview_animation = value; return true; }
+void animation_preview_stop() { preview_active = false; }
+bool animation_select(uint8_t value)
+{ animation_preview_stop(); if (!animation_save_ok) return false;
+  selected_animation = value; return true; }
 void event(arduino_event_id_t type)
 { wifi_handle_event(type, {}); }
 
@@ -176,6 +188,8 @@ int main()
     assert(portal_server.status == 403 && saves == 0);
     portal_server.handlers["/touch-preview"]();
     assert(portal_server.status == 403 && current_sensitivity == 100);
+    portal_server.handlers["/animation-preview"]();
+    assert(portal_server.status == 403 && !preview_active);
     portal_server.current_client.address = 1;
     portal_server.handlers["/"]();
     assert(portal_server.body.find("Uložit a ukončit") != std::string::npos);
@@ -187,7 +201,34 @@ int main()
     assert(portal_server.body.find("Save brightness") == std::string::npos);
     assert(portal_server.body.find("Obnovit výchozí") != std::string::npos);
     assert(portal_server.body.find("name='long_touch'") != std::string::npos);
+    assert(portal_server.body.find("<select id='animation'>") != std::string::npos);
+    assert(portal_server.body.find("value='29'") != std::string::npos);
+    assert(portal_server.body.find("value='0' selected") != std::string::npos);
     assert(portal_server.body.find("action='/brightness'") == std::string::npos);
+    portal_server.args["animation"] = "29";
+    portal_server.handlers["/animation-preview"]();
+    assert(portal_server.status == 200 && preview_active);
+    assert(preview_animation == 29 && selected_animation == 0);
+    portal_server.args["animation"] = "30";
+    portal_server.handlers["/animation-preview"]();
+    assert(portal_server.status == 400 && preview_active);
+    portal_server.handlers["/animation-apply"]();
+    assert(portal_server.status == 400 && !preview_active);
+    portal_server.args["animation"] = "2";
+    portal_server.handlers["/animation-preview"]();
+    portal_server.handlers["/animation-stop"]();
+    assert(!preview_active && selected_animation == 0);
+    portal_server.handlers["/animation-preview"]();
+    animation_save_ok = false;
+    portal_server.handlers["/animation-apply"]();
+    assert(portal_server.status == 500 && !preview_active);
+    assert(selected_animation == 0);
+    animation_save_ok = true;
+    portal_server.handlers["/animation-apply"]();
+    assert(portal_server.status == 200 && selected_animation == 2);
+    portal_server.handlers["/"]();
+    assert(portal_server.body.find("value='2' selected") != std::string::npos);
+    portal_server.handlers["/animation-preview"]();
     const char *invalid[] = {"", "-1", "101", "1.5", "50x", "1000"};
     for (const char *value : invalid) {
         portal_server.args["brightness"] = value;
@@ -207,28 +248,34 @@ int main()
     portal_server.handlers["/save"]();
     assert(portal_server.status == 400 && saves == 0);
     portal_server.args["long_touch"] = "1200";
+    portal_server.handlers["/animation-preview"]();
+    assert(preview_active);
     now += 119999;
     wifi_update();
     assert(wifi_provisioning_is_active());
     now++;
     wifi_update();
     assert(!wifi_provisioning_is_active() && current_sensitivity == 100);
+    assert(!preview_active && selected_animation == 2);
     assert(wifi_start_provisioning());
     event(ARDUINO_EVENT_WIFI_AP_STACONNECTED);
+    portal_server.handlers["/animation-preview"]();
+    assert(preview_active);
     now += 120001;
     wifi_update();
     assert(wifi_provisioning_is_active());
     event(ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
     wifi_update();
-    assert(!wifi_provisioning_is_active());
+    assert(!wifi_provisioning_is_active() && !preview_active);
     assert(wifi_start_provisioning());
     event(ARDUINO_EVENT_WIFI_AP_STACONNECTED);
     event(ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
     wifi_update();
     assert(!wifi_provisioning_is_active());
     assert(wifi_start_provisioning());
+    portal_server.handlers["/animation-preview"]();
     portal_server.handlers["/cancel"]();
-    assert(saves == 0 && portal_server.status == 200);
+    assert(saves == 0 && portal_server.status == 200 && !preview_active);
     now += 250;
     wifi_update();
     assert(!wifi_provisioning_is_active());
@@ -244,8 +291,9 @@ int main()
     assert(wifi_provisioning_is_active());
     brightness_save_ok = true;
     portal_server.args["telegram_chat"] = "new-chat";
+    portal_server.handlers["/animation-preview"]();
     portal_server.handlers["/save"]();
-    assert(portal_server.status == 200 && brightness == 50);
+    assert(portal_server.status == 200 && brightness == 50 && !preview_active);
     assert(saved_sensitivity == 150 && saved_duration == 1200);
     assert(current_sensitivity == 150 && current_duration == 1200);
     assert(saved_chat == "new-chat" && saved_ssid.empty());
