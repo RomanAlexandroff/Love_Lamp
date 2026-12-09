@@ -36,7 +36,9 @@ void wifi_stop_provisioning_portal(void);
 void wifi_handle_portal_root(void);
 void wifi_handle_portal_save(void);
 void wifi_handle_portal_cancel(void);
+void wifi_handle_touch_preview(void);
 bool wifi_portal_request_allowed(void);
+bool wifi_parse_number(const String &value, uint32_t *number);
 String wifi_provisioning_page(const String &status);
 
 void wifi_handle_event(arduino_event_id_t event, arduino_event_info_t info)
@@ -173,6 +175,7 @@ void wifi_stop_provisioning_portal(void)
 		diagnostics_log(
 			diagnostic_error, "provisioning", "Could not stop setup AP");
 	portal_active = false;
+	touch_set_sensitivity(settings_touch_sensitivity());
 	if (!WiFi.mode(WIFI_STA))
 		diagnostics_log(diagnostic_error, "wifi", "Could not restore Wi-Fi");
 	diagnostics_log(diagnostic_info, "provisioning", "Setup portal stopped");
@@ -199,32 +202,55 @@ void wifi_handle_portal_save(void)
 	String password;
 	String token;
 	String chat_id;
-	bool saved;
+	uint32_t brightness;
+	uint32_t sensitivity;
+	uint32_t duration;
 
 	if (!wifi_portal_request_allowed())
 		return;
+	if (!wifi_parse_number(portal_server.arg("brightness"), &brightness) ||
+		brightness > 100 ||
+		!wifi_parse_number(portal_server.arg("sensitivity"), &sensitivity) ||
+		sensitivity < lamp_config::touch_sensitivity_min ||
+		sensitivity > lamp_config::touch_sensitivity_max ||
+		!wifi_parse_number(portal_server.arg("long_touch"), &duration) ||
+		duration < lamp_config::long_touch_min_ms ||
+		duration >= lamp_config::provisioning_touch_duration_ms)
+	{
+		portal_server.send(
+			400, "text/html", wifi_provisioning_page("Invalid setting."));
+		return;
+	}
 	ssid = portal_server.arg("ssid");
 	password = portal_server.arg("wifi_password");
 	token = portal_server.arg("telegram_token");
 	chat_id = portal_server.arg("telegram_chat");
-	saved = settings_save_network(
-		ssid.c_str(), password.c_str(), token.c_str(), chat_id.c_str());
-	if (!saved)
+	if (!ssid.isEmpty() || !password.isEmpty())
+		portal_reconnect = true;
+	if (!settings_save_network(
+			ssid.c_str(), password.c_str(), token.c_str(), chat_id.c_str()) ||
+		(brightness != lamp_get_brightness() &&
+			!lamp_set_brightness(static_cast<uint8_t>(brightness))) ||
+		(sensitivity != settings_touch_sensitivity() &&
+			!settings_set_touch_sensitivity(sensitivity)) ||
+		(duration != settings_long_touch_duration() &&
+			!settings_set_long_touch_duration(duration)))
 	{
-		portal_server.send(400,
+		portal_server.send(500,
 			"text/html",
-			wifi_provisioning_page("Configuration was not saved."));
+			wifi_provisioning_page(
+				"Save failed. Some settings may have been saved; retry."));
 		return;
 	}
+	touch_set_sensitivity(sensitivity);
+	touch_set_long_duration(duration);
 
-	settings_set_wifi_association_failures(0);
-	portal_server.send(200,
-		"text/html",
-		"<!doctype html><html><body>Saved. The lamp is "
-		"reconnecting.</body></html>");
+	if (portal_reconnect)
+		settings_set_wifi_association_failures(0);
+	portal_server.send(
+		200, "text/html", "<!doctype html><html><body>Saved.</body></html>");
 	portal_exit_requested = true;
 	portal_exit_requested_at = millis();
-	portal_reconnect = true;
 }
 
 void wifi_handle_portal_cancel(void)
@@ -235,6 +261,39 @@ void wifi_handle_portal_cancel(void)
 		200, "text/html", "<!doctype html><html><body>Cancelled.</body></html>");
 	portal_exit_requested = true;
 	portal_exit_requested_at = millis();
+}
+
+void wifi_handle_touch_preview(void)
+{
+	uint32_t sensitivity;
+
+	if (!wifi_portal_request_allowed())
+		return;
+	if (!wifi_parse_number(portal_server.arg("sensitivity"), &sensitivity) ||
+		!touch_set_sensitivity(sensitivity))
+	{
+		portal_server.send(400, "text/plain", "Invalid sensitivity.");
+		return;
+	}
+	portal_server.send(200, "text/plain", "Applied for testing; save to keep.");
+}
+
+bool wifi_parse_number(const String &value, uint32_t *number)
+{
+	uint32_t parsed;
+	size_t i;
+
+	parsed = 0;
+	if (value.isEmpty() || value.length() > 4)
+		return (false);
+	for (i = 0; i < value.length(); ++i)
+	{
+		if (value[i] < '0' || value[i] > '9')
+			return (false);
+		parsed = parsed * 10 + value[i] - '0';
+	}
+	*number = parsed;
+	return (true);
 }
 
 String wifi_provisioning_page(const String &status)
@@ -248,14 +307,46 @@ String wifi_provisioning_page(const String &status)
 	{
 		page += "<p>" + status + "</p>";
 	}
-	page += "<form method='post' action='/save'>"
-			"<label>Wi-Fi name <input name='ssid' required></label><br>"
+	page += "<p>Leave credential fields blank to keep their saved values.</p>"
+			"<form method='post' action='/save'>"
+			"<label for='brightness'>Brightness: "
+			"<span id='brightness-value'>";
+	page += String(lamp_get_brightness());
+	page += "%</span></label><br>"
+			"<input id='brightness' name='brightness' type='range' "
+			"min='0' max='100' step='1' value='";
+	page += String(lamp_get_brightness());
+	page += "' oninput=\"document.getElementById('brightness-value')"
+			".textContent=this.value+'%'\"><br>"
+			"<label for='sensitivity'>Touch sensitivity: "
+			"<span id='sensitivity-value'>";
+	page += String(touch_get_sensitivity());
+	page += "%</span></label><br>"
+			"<input id='sensitivity' name='sensitivity' type='range' "
+			"min='50' max='150' step='1' value='";
+	page += String(touch_get_sensitivity());
+	page += "' oninput=\"document.getElementById('sensitivity-value')"
+			".textContent=this.value+'%'\"><br>"
+			"<button type='button' onclick=\"let s=document.getElementById("
+			"'sensitivity');s.value=100;s.oninput()\">Restore default</button>"
+			"<button type='button' onclick=\"fetch('/touch-preview',{"
+			"method:'POST',headers:{'Content-Type':"
+			"'application/x-www-form-urlencoded'},body:'sensitivity='+"
+			"document.getElementById('sensitivity').value}).then(async r=>{"
+			"let t=await r.text();document.getElementById('touch-result')"
+			".textContent=t}).catch(()=>{document.getElementById("
+			"'touch-result').textContent='Apply failed.'})\">Apply</button>"
+			"<p id='touch-result'>Apply tests temporarily; Save keeps it.</p>"
+			"<label>Long touch duration (ms) <input name='long_touch' "
+			"type='number' min='100' max='4999' required value='";
+	page += String(settings_long_touch_duration());
+	page += "'></label><br>"
+			"<label>Wi-Fi name <input name='ssid'></label><br>"
 			"<label>Wi-Fi password <input name='wifi_password' "
 			"type='password'></label><br>"
 			"<label>Telegram bot token <input name='telegram_token' "
-			"type='password' required></label><br>"
-			"<label>Telegram chat ID <input name='telegram_chat' "
-			"required></label><br>"
+			"type='password'></label><br>"
+			"<label>Telegram chat ID <input name='telegram_chat'></label><br>"
 			"<button type='submit'>Save and exit</button></form>"
 			"<form method='post' action='/cancel'>"
 			"<button type='submit'>Cancel</button></form></html>";
@@ -273,6 +364,8 @@ bool wifi_begin(void)
 	WiFi.setSleep(true);
 	portal_server.on("/", HTTP_GET, []() { wifi_handle_portal_root(); });
 	portal_server.on("/save", HTTP_POST, []() { wifi_handle_portal_save(); });
+	portal_server.on(
+		"/touch-preview", HTTP_POST, []() { wifi_handle_touch_preview(); });
 	portal_server.on(
 		"/cancel", HTTP_POST, []() { wifi_handle_portal_cancel(); });
 	portal_server.onNotFound([]() { wifi_handle_portal_root(); });

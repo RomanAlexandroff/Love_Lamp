@@ -26,15 +26,18 @@ void delay(uint32_t);
 static t_lamp_mode mode = lamp_mode_off;
 static bool cycle = false;
 static bool start_ok = true;
+static bool reply_ok = true;
 static int starts = 0, flashes = 0, replies = 0, cancellations = 0, acks = 0;
+static int touch_flashes = 0;
 void diagnostics_log(t_diagnostic_level, const char *, const char *, ...) {}
 bool wifi_start_provisioning() { starts++; return start_ok; }
 void animation_start_provisioning_feedback() { flashes++; }
 bool animation_is_active() { return cycle; }
 void animation_cancel() { cancellations++; cycle = false; }
-bool telegram_send_affectionate_message() { replies++; return true; }
+bool telegram_send_affectionate_message()
+{ assert(touch_flashes == replies + 1); replies++; return reply_ok; }
 bool telegram_send_animation_acknowledgement() { acks++; return true; }
-void animation_start_feedback(t_reply_result) {}
+void animation_start_touch_feedback() { touch_flashes++; }
 t_lamp_mode lamp_get_mode() { return mode; }
 void lamp_set_mode(t_lamp_mode value) { mode = value; }
 void settings_set_lamp_mode(uint8_t) {}
@@ -60,7 +63,6 @@ void ota_request() {}
 void animation_start() {}
 void animation_update() {}
 bool animation_feedback_is_active() { return false; }
-bool telegram_take_reply_result(t_reply_result *) { return false; }
 void ota_update(bool, bool) {}
 void power_update() {}
 void delay(uint32_t) {}
@@ -81,11 +83,16 @@ int main()
     assert(flashes == 5 && cycle);
     application_handle_touch(touch_event_long);
     assert(!cycle && cancellations == 1 && replies == 1 && acks == 0);
+    assert(touch_flashes == 1);
+    reply_ok = false;
+    application_handle_touch(touch_event_long);
+    assert(replies == 2 && touch_flashes == 2);
     application_handle_touch(touch_event_short);
     assert(acks == 0);
     cycle = true;
     application_handle_touch(touch_event_short);
-    assert(!cycle && cancellations == 2 && replies == 1 && acks == 1);
+    assert(!cycle && cancellations == 2 && replies == 2 && acks == 1);
+    assert(touch_flashes == 2);
     application_handle_touch(touch_event_short);
     assert(acks == 1);
 }
@@ -120,13 +127,23 @@ enum adc_channel_t { ADC_CHANNEL_5 = 5 };
 """)
             (path / "test.cpp").write_text("""
 #include <cassert>
+#include <ctime>
+time_t fake_time(time_t *);
+#define time fake_time
 #include "animation.cpp"
+#undef time
 #include "lamp.cpp"
 
 static uint32_t now = 0;
+static time_t clock_now = 1700000000;
+static bool stored_active = false;
+static uint64_t stored_start = 0;
 static uint32_t random_index = 0;
 static uint8_t output[10] = {};
+static uint8_t brightness = 100;
+static bool brightness_save_ok = true;
 uint32_t millis() { return now; }
+time_t fake_time(time_t *) { return clock_now; }
 uint32_t esp_random()
 {
     const uint32_t values[] = {191, 255, 0, 191, 0, 0};
@@ -136,9 +153,14 @@ bool ledcAttach(uint8_t, uint32_t, uint8_t) { return true; }
 bool ledcWrite(uint8_t pin, uint32_t level)
 { output[pin] = level; return true; }
 bool ledcDetach(uint8_t) { return true; }
-bool settings_communication_active() { return false; }
-uint64_t settings_communication_started_at_epoch() { return 0; }
-void settings_set_communication_cycle(bool, uint64_t) {}
+bool settings_communication_active() { return stored_active; }
+uint64_t settings_communication_started_at_epoch() { return stored_start; }
+void settings_set_communication_cycle(bool active, uint64_t start)
+{ stored_active = active; stored_start = start; }
+uint8_t settings_brightness() { return brightness; }
+bool settings_set_brightness(uint8_t value)
+{ if (!brightness_save_ok || value > 100) return false;
+  brightness = value; return true; }
 void diagnostics_log(t_diagnostic_level, const char *, const char *, ...) {}
 
 int main()
@@ -147,32 +169,92 @@ int main()
     assert(lamp_begin());
     lamp_set_mode(lamp_mode_warm);
     assert(output[D1] == 255 && output[D0] == 0);
+    assert(lamp_get_brightness() == 100);
+    assert(lamp_set_brightness(50));
+    lamp_set_mode(lamp_mode_warm);
+    assert(output[D1] == 128 && output[D0] == 0);
+    lamp_set_mode(lamp_mode_cold);
+    assert(output[D1] == 0 && output[D0] == 128);
+    lamp_set_mode(lamp_mode_mixed);
+    assert(output[D1] == 128 && output[D0] == 128);
+    assert(lamp_begin() && lamp_get_brightness() == 50);
+    lamp_set_mode(lamp_mode_mixed);
+    assert(output[D1] == 128 && output[D0] == 128);
+    lamp_set_animation_levels(200, 80);
+    assert(output[D1] == 100 && output[D0] == 40);
+    animation_start_touch_feedback();
+    now = 500;
+    assert(animation_get_levels(&warm, &cold));
+    lamp_set_animation_levels(warm, cold);
+    assert(output[D1] == 128 && output[D0] == 0);
+    assert(lamp_set_brightness(0));
+    lamp_set_animation_levels(warm, cold);
+    assert(output[D1] == 0 && output[D0] == 0);
+    lamp_set_mode(lamp_mode_mixed);
+    assert(output[D1] == 0 && output[D0] == 0);
+    brightness_save_ok = false;
+    assert(!lamp_set_brightness(100) && lamp_get_brightness() == 0);
+    brightness_save_ok = true;
+    assert(lamp_set_brightness(100));
+    lamp_set_mode(lamp_mode_warm);
+    now = 0;
     animation_begin();
     animation_start();
     g_animation.epoch_timing = false;
     assert(animation_get_levels(&warm, &cold));
     assert(warm == 0 && cold == 0);
-    now = 1000;
+    now = 120;
     animation_update();
     assert(animation_get_levels(&warm, &cold));
-    assert(warm == 127 && cold == 0);
-    now = 2000;
-    animation_update();
+    assert(warm + cold >= 254);
+    assert(lamp_set_brightness(50));
+    lamp_set_animation_levels(warm, cold);
+    assert(output[D1] == (warm * 50 + 50) / 100);
+    assert(output[D0] == (cold * 50 + 50) / 100);
+    assert(lamp_set_brightness(100));
+    now = 280;
     animation_get_levels(&warm, &cold);
-    assert(warm == 255 && cold == 0);
-    now = 3000;
+    assert(warm + cold <= 40);
+    now = 400;
     animation_get_levels(&warm, &cold);
-    assert(warm == 128 && cold == 127);
+    assert(warm + cold >= 219 && warm + cold <= 220);
+    now = 650;
+    animation_get_levels(&warm, &cold);
+    assert(warm == 0 && cold == 0);
+    now = 1320;
+    animation_get_levels(&warm, &cold);
+    assert(warm + cold >= 254);
+    now = 2400;
+    animation_get_levels(&warm, &cold);
+    now = 3400;
+    animation_get_levels(&warm, &cold);
+    assert(g_color_warm > 0 && g_color_warm < 191);
     lamp_set_animation_levels(warm, cold);
     assert(lamp_get_mode() == lamp_mode_warm);
-    now = 60000;
-    animation_update();
-    animation_get_levels(&warm, &cold);
-    assert(warm == 0 && cold == 0);
-    now = 180000;
+    now = 179999;
     animation_update();
     assert(animation_is_illuminated());
-    animation_start_feedback(reply_result_sent);
+    now = 180000;
+    animation_update();
+    animation_get_levels(&warm, &cold);
+    assert(!animation_is_illuminated());
+    assert(warm == 0 && cold == 0);
+    now = 299999;
+    animation_update();
+    assert(!animation_is_illuminated());
+    now = 300000;
+    animation_update();
+    assert(animation_is_illuminated());
+    now = 359999;
+    animation_update();
+    assert(animation_is_illuminated());
+    now = 360000;
+    animation_update();
+    assert(!animation_is_illuminated());
+    now = 480000;
+    animation_update();
+    assert(animation_is_illuminated());
+    animation_start_touch_feedback();
     now += 250;
     animation_update();
     animation_get_levels(&warm, &cold);
@@ -187,21 +269,6 @@ int main()
     animation_get_levels(&warm, &cold);
     assert(warm == 255 && cold == 0);
     now += 500;
-    animation_update();
-    assert(!animation_feedback_is_active());
-    animation_start_feedback(reply_result_failed);
-    animation_get_levels(&warm, &cold);
-    assert(warm == 0 && cold == 255);
-    now += 300;
-    animation_get_levels(&warm, &cold);
-    assert(cold == 0);
-    now += 150;
-    animation_get_levels(&warm, &cold);
-    assert(cold == 255);
-    now += 450;
-    animation_get_levels(&warm, &cold);
-    assert(cold == 255);
-    now += 450;
     animation_update();
     assert(!animation_feedback_is_active());
     animation_start_provisioning_feedback();
@@ -213,6 +280,25 @@ int main()
     }
     assert(!animation_feedback_is_active());
     assert(animation_is_active());
+
+    // Restore from the saved synchronized start time, not a repeating offset.
+    clock_now = stored_start + 179;
+    animation_begin();
+    animation_update();
+    assert(animation_is_illuminated());
+    clock_now = stored_start + 181;
+    animation_update();
+    assert(!animation_is_illuminated());
+    clock_now = stored_start + 301;
+    animation_update();
+    assert(animation_is_illuminated());
+    clock_now = stored_start + 361;
+    animation_update();
+    assert(!animation_is_illuminated());
+
+    g_animation.epoch_timing = false;
+    g_animation.restoring = false;
+    g_animation.cycle_started_at = 0;
     now = 12UL * 60UL * 60UL * 1000UL;
     animation_update();
     assert(!animation_is_active());

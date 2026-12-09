@@ -40,37 +40,66 @@ enum adc_channel_t { ADC_CHANNEL_5 = 5 };
             (path / "ArduinoJson.h").write_text("""
 #pragma once
 #include "Arduino.h"
+#include <vector>
+struct FakeUpdate { int id; long long chat; const char *text; };
+extern std::vector<FakeUpdate> updates;
 struct DeserializationError { operator bool() const { return false; } };
 struct JsonArray;
 struct JsonObject;
 struct JsonValue {
-    JsonValue operator[](const char *) const { return {}; }
+    int kind = 0;
+    size_t index = 0;
+    JsonValue operator[](const char *key) const {
+        if (std::string(key) == "ok") return {1, index};
+        if (std::string(key) == "result") return {2, index};
+        if (std::string(key) == "update_id") return {3, index};
+        if (std::string(key) == "message") return {4, index};
+        if (std::string(key) == "chat") return {5, index};
+        if (std::string(key) == "id") return {6, index};
+        if (std::string(key) == "text") return {7, index};
+        return {};
+    }
     template <typename T> T as() const { return T(); }
     template <typename T> bool is() const { return true; }
-    bool isNull() const { return true; }
-    int operator|(int value) const { return value; }
-    const char *operator|(const char *value) const { return value; }
+    bool isNull() const { return kind == 0; }
+    int operator|(int value) const {
+        return kind == 3 ? updates[index].id : value;
+    }
+    const char *operator|(const char *value) const {
+        return kind == 7 ? updates[index].text : value;
+    }
 };
 template <> inline bool JsonValue::as<bool>() const { return true; }
+template <> inline long long JsonValue::as<long long>() const {
+    return updates[index].chat;
+}
 struct JsonObject : JsonValue {
-    JsonObject &operator=(const JsonValue &) { return *this; }
+    JsonObject &operator=(const JsonValue &value) {
+        kind = value.kind; index = value.index; return *this;
+    }
 };
 struct JsonArray {
-    size_t size() const { return 0; }
-    JsonObject operator[](size_t) const { return {}; }
+    size_t size() const { return updates.size(); }
+    JsonObject operator[](size_t index) const {
+        JsonObject object; object.index = index; object.kind = 8; return object;
+    }
 };
+template <> inline JsonArray JsonValue::as<JsonArray>() const { return {}; }
 struct JsonDocument {
-    JsonValue operator[](const char *) const { return {}; }
+    JsonValue operator[](const char *key) const { return JsonValue{}[key]; }
 };
 inline DeserializationError deserializeJson(JsonDocument &, const String &)
 { return {}; }
 """)
             (path / "WiFi.h").write_text("""
 #pragma once
+#include "Arduino.h"
 enum { WL_CONNECTED = 1 };
 struct FakeWiFi {
     int state = WL_CONNECTED;
     int status() { return state; }
+    String SSID() { return "Home Wi-Fi"; }
+    long RSSI() { return -57; }
 };
 extern FakeWiFi WiFi;
 """)
@@ -89,13 +118,16 @@ struct WiFiClientSecure {
 constexpr int HTTP_CODE_OK = 200;
 extern int http_status;
 extern int posts;
+extern bool post_fails;
 extern String last_body;
 struct HTTPClient {
     bool begin(WiFiClientSecure &, const String &) { return true; }
     void setTimeout(int) {}
     int GET() { return http_status; }
     void addHeader(const char *, const char *) {}
-    int POST(const String &body) { posts++; last_body = body; return http_status; }
+    int POST(const String &body) {
+        posts++; last_body = body; return post_fails ? 500 : http_status;
+    }
     String getString() { return "{}"; }
     void end() {}
 };
@@ -136,6 +168,15 @@ inline int xQueueReceive(Queue *q, void *value, int) {
     q->entries.pop_front();
     return pdTRUE;
 }
+inline int xQueuePeek(Queue *q, void *value, int) {
+    if (q->entries.empty()) return pdFALSE;
+    std::memcpy(value, q->entries.front().data(), q->size);
+    return pdTRUE;
+}
+inline int xQueueOverwrite(Queue *q, const void *value) {
+    q->entries.clear();
+    return xQueueSend(q, value, 0);
+}
 inline size_t uxQueueMessagesWaiting(Queue *q) { return q->entries.size(); }
 inline void vQueueDelete(Queue *q) { delete q; }
 """)
@@ -158,15 +199,29 @@ inline int xTaskCreate(void (*)(void *), const char *, int, void *, int, void *)
 """)
             (path / "test.cpp").write_text("""
 #include <cassert>
+#include <ctime>
+time_t fake_time(time_t *);
+#define time fake_time
 #include "telegram.cpp"
+#undef time
 FakeWiFi WiFi;
+std::vector<FakeUpdate> updates;
+time_t clock_now = 1700000000;
+time_t fake_time(time_t *) { return clock_now; }
 int http_status = 200;
 int posts = 0;
+bool post_fails = false;
 String last_body;
 uint32_t now = 100;
 uint32_t acknowledgements = 0;
 bool fail_persistence = false;
 int errors = 0;
+t_lamp_mode mode = lamp_mode_off;
+bool animated = false, feedback = false, battery_valid = true;
+int battery = 1234;
+uint8_t brightness = 75;
+uint32_t offset = 0;
+String pending_reply;
 uint32_t millis() { return now; }
 uint32_t esp_random() { return 0; }
 uint64_t esp_rtc_get_time_us() { return static_cast<uint64_t>(now) * 1000; }
@@ -177,17 +232,24 @@ String settings_telegram_token() { return "token"; }
 String settings_telegram_chat_id() { return "123"; }
 bool settings_telegram_updates_initialized() { return true; }
 void settings_set_telegram_updates_initialized(bool) {}
-uint32_t settings_last_telegram_update_id() { return 0; }
-void settings_set_last_telegram_update_id(uint32_t) {}
-String settings_pending_reply() { return ""; }
-bool settings_append_pending_reply(const char *) { return true; }
-void settings_clear_pending_reply() {}
+uint32_t settings_last_telegram_update_id() { return offset; }
+void settings_set_last_telegram_update_id(uint32_t value) { offset = value; }
+String settings_pending_reply() { return pending_reply; }
+bool settings_append_pending_reply(const char *text)
+{ if (fail_persistence) return false; pending_reply = text; return true; }
+void settings_clear_pending_reply() { pending_reply = ""; }
 uint32_t settings_pending_acknowledgements() { return acknowledgements; }
 bool settings_add_acknowledgement()
 { if (fail_persistence) return false; acknowledgements++; return true; }
 bool settings_remove_acknowledgement()
 { if (fail_persistence || acknowledgements == 0) return false;
   acknowledgements--; return true; }
+t_lamp_mode lamp_get_mode() { return mode; }
+uint8_t lamp_get_brightness() { return brightness; }
+bool animation_is_active() { return animated; }
+bool animation_feedback_is_active() { return feedback; }
+bool battery_get_raw(int *value)
+{ if (!battery_valid) return false; *value = battery; return true; }
 
 void worker_once()
 {
@@ -202,7 +264,6 @@ int main()
     assert(telegram_send_animation_acknowledgement());
     worker_once();
     assert(acknowledgements == 1 && posts == 0);
-    assert(uxQueueMessagesWaiting(reply_result_queue) == 0);
     telegram_update(true);
     http_status = 500;
     worker_once();
@@ -218,7 +279,6 @@ int main()
     http_status = 200;
     worker_once();
     assert(posts == 2 && acknowledgements == 0);
-    assert(uxQueueMessagesWaiting(reply_result_queue) == 0);
     assert(telegram_send_animation_acknowledgement());
     assert(telegram_send_animation_acknowledgement());
     worker_once();
@@ -230,7 +290,70 @@ int main()
     assert(telegram_send_animation_acknowledgement());
     worker_once();
     assert(errors == 1 && acknowledgements == 0);
-    assert(uxQueueMessagesWaiting(reply_result_queue) == 0);
+    fail_persistence = false;
+
+    telegram_update(false);
+    assert(telegram_send_affectionate_message());
+    worker_once();
+    assert(!pending_reply.isEmpty());
+    int posts_before_reply = posts;
+    telegram_update(true);
+    post_fails = true;
+    worker_once();
+    assert(posts == posts_before_reply + 1 && !pending_reply.isEmpty());
+    post_fails = false;
+    now += 30000;
+    worker_once();
+    assert(posts == posts_before_reply + 2 && pending_reply.isEmpty());
+
+    updates = {{10, 123, "/status"}};
+    assert(telegram_poll_updates(false));
+    assert(offset == 11);
+    assert(last_body.find("chat_id=123&text=Firmware%3A%200.1.0") == 0);
+    assert(last_body.find("System%20time%3A%202023-11-14%2022%3A13%3A20%20UTC")
+        != String::npos);
+    assert(last_body.find("Wi-Fi%20SSID%3A%20Home%20Wi-Fi") != String::npos);
+    assert(last_body.find("Wi-Fi%20signal%3A%20-57%20dBm") != String::npos);
+    assert(last_body.find("Battery%3A%201234%20%28raw%2012-bit%20ADC%29")
+        != String::npos);
+    assert(last_body.find("Lights%3A%20off") != String::npos);
+    assert(last_body.find("Brightness%3A%2075%25") != String::npos);
+    assert(uxQueueMessagesWaiting(incoming_queue) == 0);
+
+    const t_lamp_mode modes[] = {lamp_mode_warm, lamp_mode_cold, lamp_mode_mixed};
+    const char *labels[] = {"warm", "cold", "mix"};
+    for (int i = 0; i < 3; i++) {
+        mode = modes[i];
+        telegram_update(true);
+        assert(telegram_send_device_status());
+        assert(last_body.find(String("Lights%3A%20") + labels[i]) != String::npos);
+    }
+    animated = true;
+    battery_valid = false;
+    telegram_update(true);
+    assert(telegram_send_device_status());
+    assert(last_body.find("Lights%3A%20running%20the%20animation") != String::npos);
+    assert(last_body.find("Battery%3A%20unavailable") != String::npos);
+    clock_now = 0;
+    assert(telegram_send_device_status());
+    assert(last_body.find("System%20time%3A%20unavailable") != String::npos);
+    clock_now = 1700000000;
+
+    updates = {{11, 999, "/status"}, {12, 123, "/unknown"},
+               {13, 123, "/ota"}, {14, 123, "hello"}};
+    int previous_posts = posts;
+    assert(telegram_poll_updates(false));
+    assert(offset == 15 && posts == previous_posts + 1);
+    assert(uxQueueMessagesWaiting(ota_queue) == 1);
+    assert(uxQueueMessagesWaiting(incoming_queue) == 1);
+
+    updates = {{15, 123, "/status"}};
+    post_fails = true;
+    assert(telegram_poll_updates(false));
+    assert(offset == 15);
+    post_fails = false;
+    assert(telegram_poll_updates(false));
+    assert(offset == 16);
 }
 """)
             subprocess.run(

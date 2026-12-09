@@ -9,6 +9,7 @@
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <time.h>
 
 #include "config.h"
 
@@ -19,6 +20,16 @@ enum e_reply_request
 	reply_request_affectionate = 1,
 	reply_request_acknowledgement
 };
+
+typedef struct s_telegram_device_state
+{
+	t_lamp_mode lamp_mode;
+	uint8_t brightness;
+	bool animation_active;
+	bool feedback_active;
+	bool battery_valid;
+	int battery_raw;
+} t_telegram_device_state;
 
 constexpr char animation_acknowledgement[] =
 	"Your sign of affection has been noticed";
@@ -83,8 +94,8 @@ constexpr const char *affectionate_messages[] = {
 
 QueueHandle_t incoming_queue = nullptr;
 QueueHandle_t reply_queue = nullptr;
-QueueHandle_t reply_result_queue = nullptr;
 QueueHandle_t ota_queue = nullptr;
+QueueHandle_t device_state_queue = nullptr;
 SemaphoreHandle_t worker_mutex = nullptr;
 RTC_DATA_ATTR uint64_t next_poll_us = 0;
 volatile bool wifi_ready = false;
@@ -94,17 +105,16 @@ uint32_t last_poll_at = 0;
 uint32_t next_initial_poll_at = 0;
 uint32_t next_reply_attempt_at = 0;
 uint32_t next_acknowledgement_attempt_at = 0;
-uint8_t initial_replies_waiting = 0;
 
 bool telegram_poll_updates(bool discard_pending);
 bool telegram_enqueue_affectionate_reply(void);
-void telegram_post_reply_result(t_reply_result result);
 bool telegram_send_pending_reply(void);
 void telegram_handle_reply_request(uint8_t request);
 bool telegram_send_pending_acknowledgement(void);
 bool telegram_make_request(
 	const String &method, const String &body, String *response);
 String telegram_encode_url(const String &value);
+bool telegram_send_device_status(void);
 
 void telegram_worker(void *context)
 {
@@ -119,14 +129,6 @@ void telegram_worker(void *context)
 			telegram_initialized = true;
 		while (xQueueReceive(reply_queue, &request, 0) == pdTRUE)
 			telegram_handle_reply_request(request);
-		if (!wifi_ready || !telegram_initialized)
-		{
-			while (initial_replies_waiting > 0)
-			{
-				telegram_post_reply_result(reply_result_failed);
-				initial_replies_waiting--;
-			}
-		}
 		if (wifi_ready && telegram_initialized)
 		{
 			if (settings_pending_acknowledgements() > 0 &&
@@ -142,19 +144,7 @@ void telegram_worker(void *context)
 			{
 				next_reply_attempt_at = millis() + 30'000;
 				if (telegram_send_pending_reply())
-				{
-					telegram_post_reply_result(reply_result_sent);
-					initial_replies_waiting = 0;
 					next_reply_attempt_at = millis();
-				}
-				else
-				{
-					while (initial_replies_waiting > 0)
-					{
-						telegram_post_reply_result(reply_result_failed);
-						initial_replies_waiting--;
-					}
-				}
 			}
 
 			if (!settings_telegram_updates_initialized())
@@ -205,15 +195,9 @@ void telegram_handle_reply_request(uint8_t request)
 		diagnostics_log(diagnostic_error, "telegram", "Unknown reply request");
 		return;
 	}
-	if (!telegram_enqueue_affectionate_reply())
-		telegram_post_reply_result(reply_result_failed);
-	else if (!wifi_ready || !telegram_initialized)
-		telegram_post_reply_result(reply_result_failed);
-	else
-	{
-		initial_replies_waiting++;
+	if (telegram_enqueue_affectionate_reply() && wifi_ready &&
+		telegram_initialized)
 		next_reply_attempt_at = millis();
-	}
 }
 
 bool telegram_send_pending_acknowledgement(void)
@@ -248,15 +232,6 @@ bool telegram_enqueue_affectionate_reply(void)
 	}
 	diagnostics_log(diagnostic_info, "telegram", "Affectionate reply queued");
 	return (true);
-}
-
-void telegram_post_reply_result(t_reply_result result)
-{
-	if (reply_result_queue == nullptr ||
-		xQueueSend(reply_result_queue, &result, 0) != pdTRUE)
-		diagnostics_log(diagnostic_error,
-			"telegram",
-			"Could not queue reply animation");
 }
 
 bool telegram_send_pending_reply(void)
@@ -359,6 +334,15 @@ bool telegram_poll_updates(bool discard_pending)
 		if (chat_id == settings_telegram_chat_id())
 		{
 			text = message["text"] | "";
+			if (text == "/status")
+			{
+				if (!telegram_send_device_status())
+				{
+					next_offset = update_id;
+					break;
+				}
+				continue;
+			}
 			if (text == "/ota")
 			{
 				incoming_message = 1;
@@ -371,6 +355,12 @@ bool telegram_poll_updates(bool discard_pending)
 				else
 					telegram_send_status(
 						"OTA check queued; it will start when the lamp is idle.");
+				continue;
+			}
+			if (text.length() > 0 && text[0] == '/')
+			{
+				diagnostics_log(
+					diagnostic_info, "telegram", "Unknown command ignored");
 				continue;
 			}
 			incoming_message = 1;
@@ -394,6 +384,72 @@ bool telegram_poll_updates(bool discard_pending)
 		settings_set_telegram_updates_initialized(true);
 	}
 	return (true);
+}
+
+bool telegram_send_device_status(void)
+{
+	t_telegram_device_state state;
+	time_t now;
+	struct tm utc;
+	char time_text[32];
+	char number[32];
+	String text;
+	const char *light;
+
+	if (device_state_queue == nullptr ||
+		xQueuePeek(device_state_queue, &state, 0) != pdTRUE)
+	{
+		diagnostics_log(
+			diagnostic_warning, "telegram", "Device status is not ready");
+		return (false);
+	}
+	text = "Firmware: ";
+	text += lamp_config::firmware_version;
+	text += "\nSystem time: ";
+	now = time(nullptr);
+	if (now < 1'700'000'000 || gmtime_r(&now, &utc) == nullptr ||
+		strftime(time_text, sizeof(time_text), "%Y-%m-%d %H:%M:%S UTC", &utc) ==
+			0)
+		text += "unavailable";
+	else
+		text += time_text;
+	text += "\nWi-Fi SSID: ";
+	if (WiFi.status() == WL_CONNECTED)
+	{
+		text += WiFi.SSID();
+		snprintf(number, sizeof(number), "%ld dBm",
+			static_cast<long>(WiFi.RSSI()));
+		text += "\nWi-Fi signal: ";
+		text += number;
+	}
+	else
+		text += "disconnected\nWi-Fi signal: unavailable";
+	text += "\nBattery: ";
+	if (state.battery_valid)
+	{
+		snprintf(number, sizeof(number), "%d (raw 12-bit ADC)", state.battery_raw);
+		text += number;
+	}
+	else
+		text += "unavailable";
+	light = "off";
+	if (state.animation_active)
+		light = "running the animation";
+	else if (state.lamp_mode == lamp_mode_warm)
+		light = "warm";
+	else if (state.lamp_mode == lamp_mode_cold)
+		light = "cold";
+	else if (state.lamp_mode == lamp_mode_mixed)
+		light = "mix";
+	text += "\nLights: ";
+	text += light;
+	if (state.feedback_active)
+		text += " (temporary feedback active)";
+	snprintf(number, sizeof(number), "%u%%",
+		static_cast<unsigned int>(state.brightness));
+	text += "\nBrightness: ";
+	text += number;
+	return (telegram_send_status(text.c_str()));
 }
 
 bool telegram_make_request(
@@ -483,12 +539,12 @@ bool telegram_begin(void)
 	telegram_initialized = settings_has_telegram_credentials();
 	incoming_queue = xQueueCreate(8, sizeof(uint8_t));
 	reply_queue = xQueueCreate(8, sizeof(uint8_t));
-	reply_result_queue = xQueueCreate(8, sizeof(t_reply_result));
 	ota_queue = xQueueCreate(8, sizeof(uint8_t));
+	device_state_queue = xQueueCreate(1, sizeof(t_telegram_device_state));
 	worker_mutex = xSemaphoreCreateMutex();
 	if (incoming_queue == nullptr || reply_queue == nullptr ||
-		reply_result_queue == nullptr ||
-		ota_queue == nullptr || worker_mutex == nullptr)
+		ota_queue == nullptr || device_state_queue == nullptr ||
+		worker_mutex == nullptr)
 	{
 		if (incoming_queue != nullptr)
 		{
@@ -500,15 +556,15 @@ bool telegram_begin(void)
 			vQueueDelete(reply_queue);
 			reply_queue = nullptr;
 		}
-		if (reply_result_queue != nullptr)
-		{
-			vQueueDelete(reply_result_queue);
-			reply_result_queue = nullptr;
-		}
 		if (ota_queue != nullptr)
 		{
 			vQueueDelete(ota_queue);
 			ota_queue = nullptr;
+		}
+		if (device_state_queue != nullptr)
+		{
+			vQueueDelete(device_state_queue);
+			device_state_queue = nullptr;
 		}
 		if (worker_mutex != nullptr)
 		{
@@ -533,10 +589,10 @@ bool telegram_begin(void)
 		incoming_queue = nullptr;
 		vQueueDelete(reply_queue);
 		reply_queue = nullptr;
-		vQueueDelete(reply_result_queue);
-		reply_result_queue = nullptr;
 		vQueueDelete(ota_queue);
 		ota_queue = nullptr;
+		vQueueDelete(device_state_queue);
+		device_state_queue = nullptr;
 		vSemaphoreDelete(worker_mutex);
 		worker_mutex = nullptr;
 		diagnostics_log(
@@ -548,6 +604,18 @@ bool telegram_begin(void)
 
 void telegram_update(bool network_ready)
 {
+	t_telegram_device_state state;
+
+	state.lamp_mode = lamp_get_mode();
+	state.brightness = lamp_get_brightness();
+	state.animation_active = animation_is_active();
+	state.feedback_active = animation_feedback_is_active();
+	state.battery_raw = 0;
+	state.battery_valid = battery_get_raw(&state.battery_raw);
+	if (device_state_queue != nullptr &&
+		xQueueOverwrite(device_state_queue, &state) != pdTRUE)
+		diagnostics_log(
+			diagnostic_error, "telegram", "Could not update device status");
 	wifi_ready = network_ready;
 }
 
@@ -597,13 +665,6 @@ bool telegram_send_animation_acknowledgement(void)
 	return (true);
 }
 
-bool telegram_take_reply_result(t_reply_result *result)
-{
-	if (result == nullptr || reply_result_queue == nullptr)
-		return (false);
-	return (xQueueReceive(reply_result_queue, result, 0) == pdTRUE);
-}
-
 bool telegram_take_ota_request(void)
 {
 	uint8_t request;
@@ -645,7 +706,6 @@ bool telegram_prepare_sleep(bool require_poll)
 				millis() - next_acknowledgement_attempt_at) >= 0) ||
 		uxQueueMessagesWaiting(incoming_queue) != 0 ||
 		uxQueueMessagesWaiting(reply_queue) != 0 ||
-		uxQueueMessagesWaiting(reply_result_queue) != 0 ||
 		uxQueueMessagesWaiting(ota_queue) != 0)
 	{
 		xSemaphoreGive(worker_mutex);

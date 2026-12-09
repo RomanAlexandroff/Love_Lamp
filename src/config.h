@@ -5,7 +5,7 @@
 
 namespace lamp_config
 {
-	constexpr char firmware_version[] = "0.1.0";
+	constexpr char firmware_version[] = "0.1.1";
 	constexpr char device_id[] = "xiao-esp32s3";
 	constexpr char ota_manifest_url[] =
 		"https://raw.githubusercontent.com/RomanAlexandroff/Love_Lamp/main/ota/"
@@ -25,6 +25,10 @@ namespace lamp_config
 	constexpr uint32_t 	touch_poll_interval_ms = 15;
 	constexpr uint32_t 	long_touch_duration_ms = 900;
 	constexpr uint32_t 	provisioning_touch_duration_ms = 5000;
+	constexpr uint32_t 	long_touch_min_ms = 100;
+	constexpr uint32_t 	touch_sensitivity_min = 50;
+	constexpr uint32_t 	touch_sensitivity_default = 100;
+	constexpr uint32_t 	touch_sensitivity_max = 150;
 	constexpr uint32_t 	touch_debounce_ms = 50;
 	constexpr uint32_t 	touch_baseline_samples = 24;
 	constexpr float 	touch_threshold_ratio = 0.06f;
@@ -37,6 +41,7 @@ namespace lamp_config
 	constexpr uint32_t 	ota_check_interval_ms = 6UL * 60UL * 60UL * 1000UL;
 	constexpr uint32_t 	ota_initial_delay_ms = 30'000;
 
+	constexpr uint32_t 	communication_initial_on_duration_ms = 180'000;
 	constexpr uint32_t 	communication_on_duration_ms = 60'000;
 	constexpr uint32_t 	communication_off_duration_ms = 120'000;
 	constexpr uint32_t 	communication_timeout_ms = 12UL * 60UL * 60UL * 1000UL;

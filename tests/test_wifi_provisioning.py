@@ -25,6 +25,8 @@ class String : public std::string {
 public:
     using std::string::string;
     String(const std::string &value) : std::string(value) {}
+    String(unsigned char value) : std::string(std::to_string(value)) {}
+    String(uint32_t value) : std::string(std::to_string(value)) {}
     bool isEmpty() const { return empty(); }
 };
 uint32_t millis();
@@ -53,6 +55,7 @@ public:
     int status_value = 0;
     int starts = 0;
     int stops = 0;
+    int associations = 0;
     int max_clients = 0;
     std::string ssid;
     bool open = false;
@@ -61,7 +64,7 @@ public:
     void setAutoReconnect(bool) {}
     bool mode(int) { return true; }
     void setSleep(bool) {}
-    void begin(const char *, const char *) {}
+    void begin(const char *, const char *) { associations++; }
     bool softAP(const char *name, const char *password, int, int, int limit) {
         starts++; ssid = name; open = password == nullptr; max_clients = limit;
         return ap_ok;
@@ -121,6 +124,13 @@ uint32_t now = 0;
 bool credentials = false;
 bool save_ok = true;
 int saves = 0;
+uint8_t brightness = 100;
+bool brightness_save_ok = true;
+int brightness_saves = 0;
+uint32_t saved_sensitivity = 100, current_sensitivity = 100;
+uint32_t saved_duration = 900, current_duration = 900;
+bool touch_save_ok = true;
+String saved_ssid, saved_password, saved_token, saved_chat;
 uint32_t millis() { return now; }
 void configTime(int, int, const char *, const char *) {}
 void diagnostics_log(t_diagnostic_level, const char *, const char *, ...) {}
@@ -129,8 +139,25 @@ String settings_wifi_ssid() { return "home"; }
 String settings_wifi_password() { return ""; }
 uint8_t settings_wifi_association_failures() { return 3; }
 void settings_set_wifi_association_failures(uint8_t) {}
-bool settings_save_network(const char *, const char *, const char *, const char *)
-{ saves++; return save_ok; }
+bool settings_save_network(const char *ssid, const char *password,
+    const char *token, const char *chat)
+{ saves++; saved_ssid = ssid; saved_password = password;
+  saved_token = token; saved_chat = chat; return save_ok; }
+uint8_t lamp_get_brightness() { return brightness; }
+bool lamp_set_brightness(uint8_t value)
+{ brightness_saves++; if (!brightness_save_ok) return false;
+  brightness = value; return true; }
+uint32_t touch_get_sensitivity() { return current_sensitivity; }
+bool touch_set_sensitivity(uint32_t value)
+{ if (value < 50 || value > 150) return false;
+  current_sensitivity = value; return true; }
+void touch_set_long_duration(uint32_t value) { current_duration = value; }
+uint32_t settings_touch_sensitivity() { return saved_sensitivity; }
+bool settings_set_touch_sensitivity(uint32_t value)
+{ if (!touch_save_ok) return false; saved_sensitivity = value; return true; }
+uint32_t settings_long_touch_duration() { return saved_duration; }
+bool settings_set_long_touch_duration(uint32_t value)
+{ if (!touch_save_ok) return false; saved_duration = value; return true; }
 void event(arduino_event_id_t type)
 { wifi_handle_event(type, {}); }
 
@@ -147,16 +174,42 @@ int main()
     portal_server.current_client.address = 2;
     portal_server.handlers["/save"]();
     assert(portal_server.status == 403 && saves == 0);
+    portal_server.handlers["/touch-preview"]();
+    assert(portal_server.status == 403 && current_sensitivity == 100);
     portal_server.current_client.address = 1;
     portal_server.handlers["/"]();
     assert(portal_server.body.find("Save and exit") != std::string::npos);
     assert(portal_server.body.find("Cancel") != std::string::npos);
+    assert(portal_server.body.find("value='100'") != std::string::npos);
+    assert(portal_server.body.find("Save brightness") == std::string::npos);
+    assert(portal_server.body.find("Restore default") != std::string::npos);
+    assert(portal_server.body.find("name='long_touch'") != std::string::npos);
+    assert(portal_server.body.find("action='/brightness'") == std::string::npos);
+    const char *invalid[] = {"", "-1", "101", "1.5", "50x", "1000"};
+    for (const char *value : invalid) {
+        portal_server.args["brightness"] = value;
+        portal_server.handlers["/save"]();
+        assert(portal_server.status == 400 && brightness_saves == 0 && saves == 0);
+    }
+    portal_server.args["brightness"] = "100";
+    portal_server.args["sensitivity"] = "150";
+    portal_server.handlers["/touch-preview"]();
+    assert(portal_server.status == 200 && current_sensitivity == 150);
+    assert(saved_sensitivity == 100 && wifi_provisioning_is_active());
+    portal_server.args["sensitivity"] = "151";
+    portal_server.handlers["/touch-preview"]();
+    assert(portal_server.status == 400 && current_sensitivity == 150);
+    portal_server.args["sensitivity"] = "150";
+    portal_server.args["long_touch"] = "5000";
+    portal_server.handlers["/save"]();
+    assert(portal_server.status == 400 && saves == 0);
+    portal_server.args["long_touch"] = "1200";
     now += 119999;
     wifi_update();
     assert(wifi_provisioning_is_active());
     now++;
     wifi_update();
-    assert(!wifi_provisioning_is_active());
+    assert(!wifi_provisioning_is_active() && current_sensitivity == 100);
     assert(wifi_start_provisioning());
     event(ARDUINO_EVENT_WIFI_AP_STACONNECTED);
     now += 120001;
@@ -179,13 +232,43 @@ int main()
     assert(wifi_start_provisioning());
     save_ok = false;
     portal_server.handlers["/save"]();
-    assert(portal_server.status == 400 && wifi_provisioning_is_active());
+    assert(portal_server.status == 500 && wifi_provisioning_is_active());
     save_ok = true;
+    brightness_save_ok = false;
+    portal_server.args["brightness"] = "50";
     portal_server.handlers["/save"]();
-    assert(portal_server.status == 200);
+    assert(portal_server.status == 500 && brightness == 100);
+    assert(wifi_provisioning_is_active());
+    brightness_save_ok = true;
+    portal_server.args["telegram_chat"] = "new-chat";
+    portal_server.handlers["/save"]();
+    assert(portal_server.status == 200 && brightness == 50);
+    assert(saved_sensitivity == 150 && saved_duration == 1200);
+    assert(current_sensitivity == 150 && current_duration == 1200);
+    assert(saved_chat == "new-chat" && saved_ssid.empty());
+    assert(saved_password.empty() && saved_token.empty() && !portal_reconnect);
     now += 250;
     wifi_update();
-    assert(!wifi_provisioning_is_active());
+    assert(!wifi_provisioning_is_active() && WiFi.associations == 0);
+    assert(wifi_start_provisioning());
+    portal_server.args["telegram_chat"] = "";
+    portal_server.args["brightness"] = "0";
+    portal_server.handlers["/save"]();
+    assert(portal_server.status == 200 && brightness == 0 && !portal_reconnect);
+    now += 250;
+    wifi_update();
+    assert(!wifi_provisioning_is_active() && WiFi.associations == 0);
+    assert(wifi_start_provisioning());
+    portal_server.handlers["/"]();
+    assert(portal_server.body.find("value='0'") != std::string::npos);
+    credentials = true;
+    portal_server.args["wifi_password"] = "new-password";
+    portal_server.handlers["/save"]();
+    assert(portal_server.status == 200 && saved_password == "new-password");
+    assert(saved_chat.empty() && saved_ssid.empty() && portal_reconnect);
+    now += 250;
+    wifi_update();
+    assert(!wifi_provisioning_is_active() && WiFi.associations == 1);
     WiFi.ap_ok = false;
     assert(!wifi_start_provisioning());
     assert(!wifi_provisioning_is_active());

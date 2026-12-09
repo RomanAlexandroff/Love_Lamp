@@ -1,5 +1,6 @@
 #include "firmware.h"
 #include <Preferences.h>
+#include "config.h"
 
 namespace
 {
@@ -21,6 +22,19 @@ namespace
 		if (!g_settings_ready || !g_preferences.isKey(key))
 			return ("");
 		return (g_preferences.getString(key, ""));
+	}
+
+	bool settings_save_filled_string(const char *key, const char *value)
+	{
+		if (value[0] == '\0')
+			return (true);
+		if (g_preferences.putString(key, value) > 0)
+			return (true);
+		diagnostics_log(diagnostic_error,
+			"configuration",
+			"Could not persist setting: %s",
+			key);
+		return (false);
 	}
 } // namespace
 
@@ -248,22 +262,144 @@ void settings_set_lamp_mode(uint8_t mode)
 	}
 }
 
+uint8_t settings_brightness(void)
+{
+	uint8_t percent;
+
+	if (!g_settings_ready || !g_preferences.isKey("brightness"))
+		return (100);
+	percent = g_preferences.getUChar("brightness", 100);
+	if (percent > 100)
+	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Invalid saved brightness");
+		return (100);
+	}
+	return (percent);
+}
+
+bool settings_set_brightness(uint8_t percent)
+{
+	if (!g_settings_ready || percent > 100)
+	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Cannot save brightness");
+		return (false);
+	}
+	if (g_preferences.putUChar("brightness", percent) == 0)
+	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Could not persist brightness");
+		return (false);
+	}
+	return (true);
+}
+
+bool settings_touch_baseline(uint32_t *baseline)
+{
+	if (!g_settings_ready || baseline == nullptr ||
+		!g_preferences.isKey("touch_base"))
+		return (false);
+	*baseline = g_preferences.getUInt("touch_base", 0);
+	if (*baseline == 0)
+	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Invalid touch baseline");
+		return (false);
+	}
+	return (true);
+}
+
+bool settings_set_touch_baseline(uint32_t baseline)
+{
+	if (!g_settings_ready || baseline == 0 ||
+		g_preferences.isKey("touch_base") ||
+		g_preferences.putUInt("touch_base", baseline) == 0)
+	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Could not save touch baseline");
+		return (false);
+	}
+	return (true);
+}
+
+uint32_t settings_touch_sensitivity(void)
+{
+	uint32_t value;
+
+	value = lamp_config::touch_sensitivity_default;
+	if (g_settings_ready && g_preferences.isKey("touch_sens"))
+		value = g_preferences.getUInt("touch_sens", value);
+	if (value < lamp_config::touch_sensitivity_min ||
+		value > lamp_config::touch_sensitivity_max)
+	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Invalid touch sensitivity");
+		return (lamp_config::touch_sensitivity_default);
+	}
+	return (value);
+}
+
+bool settings_set_touch_sensitivity(uint32_t sensitivity)
+{
+	if (!g_settings_ready || sensitivity < lamp_config::touch_sensitivity_min ||
+		sensitivity > lamp_config::touch_sensitivity_max ||
+		g_preferences.putUInt("touch_sens", sensitivity) == 0)
+	{
+		diagnostics_log(diagnostic_error,
+			"configuration",
+			"Could not save touch sensitivity");
+		return (false);
+	}
+	return (true);
+}
+
+uint32_t settings_long_touch_duration(void)
+{
+	uint32_t value;
+
+	value = lamp_config::long_touch_duration_ms;
+	if (g_settings_ready && g_preferences.isKey("touch_long"))
+		value = g_preferences.getUInt("touch_long", value);
+	if (value < lamp_config::long_touch_min_ms ||
+		value >= lamp_config::provisioning_touch_duration_ms)
+	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Invalid long touch duration");
+		return (lamp_config::long_touch_duration_ms);
+	}
+	return (value);
+}
+
+bool settings_set_long_touch_duration(uint32_t duration)
+{
+	if (!g_settings_ready || duration < lamp_config::long_touch_min_ms ||
+		duration >= lamp_config::provisioning_touch_duration_ms ||
+		g_preferences.putUInt("touch_long", duration) == 0)
+	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Could not save touch duration");
+		return (false);
+	}
+	return (true);
+}
+
 bool settings_save_network(const char *ssid,
 	const char *password,
 	const char *bot_token,
 	const char *chat_id)
 {
 	if (!g_settings_ready || ssid == nullptr || password == nullptr ||
-		bot_token == nullptr || chat_id == nullptr || ssid[0] == '\0' ||
-		bot_token[0] == '\0' || chat_id[0] == '\0')
+		bot_token == nullptr || chat_id == nullptr)
 	{
+		diagnostics_log(
+			diagnostic_error, "configuration", "Cannot save network settings");
 		return (false);
 	}
-
-	return (g_preferences.putString(ssid_key, ssid) > 0 &&
-		g_preferences.putString(password_key, password) > 0 &&
-		g_preferences.putString(token_key, bot_token) > 0 &&
-		g_preferences.putString(chat_key, chat_id) > 0);
+	return (settings_save_filled_string(ssid_key, ssid) &&
+		settings_save_filled_string(password_key, password) &&
+		settings_save_filled_string(token_key, bot_token) &&
+		settings_save_filled_string(chat_key, chat_id));
 }
 
 bool settings_has_wifi_credentials(void)

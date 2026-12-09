@@ -4,8 +4,9 @@
 #include <esp_sleep.h>
 #include "config.h"
 
-RTC_DATA_ATTR static uint32_t g_saved_touch_baseline = 0;
 static uint32_t g_touch_baseline = 0;
+static uint32_t g_touch_sensitivity = lamp_config::touch_sensitivity_default;
+static uint32_t g_touch_long_duration = lamp_config::long_touch_duration_ms;
 static uint32_t g_touch_pressed_at = 0;
 static uint32_t g_touch_last_poll_at = 0;
 static uint32_t g_touch_released_at = 0;
@@ -83,6 +84,11 @@ static uint32_t touch_threshold(void)
 	threshold = max(lamp_config::touch_threshold_floor,
 		static_cast<uint32_t>(
 			g_touch_baseline * lamp_config::touch_threshold_ratio));
+	threshold = static_cast<uint32_t>(
+		static_cast<uint64_t>(threshold) *
+		lamp_config::touch_sensitivity_default / g_touch_sensitivity);
+	if (threshold == 0)
+		threshold = 1;
 	return (threshold);
 }
 
@@ -100,16 +106,17 @@ bool touch_begin(void)
 
 	if (!touch_driver_begin())
 		return (false);
+	g_touch_sensitivity = settings_touch_sensitivity();
+	g_touch_long_duration = settings_long_touch_duration();
 	wakeup = esp_sleep_get_wakeup_cause();
-	if ((wakeup == ESP_SLEEP_WAKEUP_TOUCHPAD ||
-			wakeup == ESP_SLEEP_WAKEUP_TIMER) &&
-		g_saved_touch_baseline > 0)
+	if (settings_touch_baseline(&g_touch_baseline))
 	{
-		g_touch_baseline = g_saved_touch_baseline;
 		g_touch_initialized = true;
 		if (wakeup == ESP_SLEEP_WAKEUP_TOUCHPAD)
 		{
-			if (touch_read(&value) && touch_is_active(value))
+			if (!touch_read(&value))
+				return (false);
+			if (touch_is_active(value))
 			{
 				g_touch_pressed = true;
 				g_touch_pressed_at = 0;
@@ -138,6 +145,11 @@ bool touch_begin(void)
 		diagnostics_log(diagnostic_error,
 			"touch",
 			"Touch sensor returned no usable baseline");
+		return (false);
+	}
+	if (!settings_set_touch_baseline(g_touch_baseline))
+	{
+		g_touch_initialized = false;
 		return (false);
 	}
 
@@ -187,10 +199,6 @@ t_touch_event touch_poll(void)
 			g_touch_pressed_at = millis();
 			g_touch_provisioning_reported = false;
 		}
-		else if (!touched)
-		{
-			g_touch_baseline = (g_touch_baseline * 31 + value) / 32;
-		}
 		return (touch_event_none);
 	}
 
@@ -213,7 +221,7 @@ t_touch_event touch_poll(void)
 		return (touch_event_none);
 	if (duration >= lamp_config::provisioning_touch_duration_ms)
 		return (touch_event_provisioning);
-	if (duration >= lamp_config::long_touch_duration_ms)
+	if (duration >= g_touch_long_duration)
 	{
 		return (touch_event_long);
 	}
@@ -223,6 +231,25 @@ t_touch_event touch_poll(void)
 bool touch_is_pressed(void)
 {
 	return (g_touch_pressed);
+}
+
+uint32_t touch_get_sensitivity(void)
+{
+	return (g_touch_sensitivity);
+}
+
+bool touch_set_sensitivity(uint32_t sensitivity)
+{
+	if (sensitivity < lamp_config::touch_sensitivity_min ||
+		sensitivity > lamp_config::touch_sensitivity_max)
+		return (false);
+	g_touch_sensitivity = sensitivity;
+	return (true);
+}
+
+void touch_set_long_duration(uint32_t duration)
+{
+	g_touch_long_duration = duration;
 }
 
 bool touch_prepare_sleep(void)
@@ -250,7 +277,6 @@ bool touch_prepare_sleep(void)
 		touch_cancel_sleep();
 		return (false);
 	}
-	g_saved_touch_baseline = g_touch_baseline;
 	return (true);
 }
 

@@ -74,6 +74,16 @@ static int debug_logs = 0;
 static unsigned long debug_raw = 0, debug_baseline = 0, debug_threshold = 0;
 static unsigned int debug_active = 0;
 static esp_sleep_wakeup_cause_t cause = ESP_SLEEP_WAKEUP_UNDEFINED;
+static uint32_t stored_baseline = 0;
+static uint32_t sensitivity = 100;
+static uint32_t long_duration = 900;
+static bool save_baseline_ok = true;
+bool settings_touch_baseline(uint32_t *out)
+{ if (!stored_baseline) return false; *out = stored_baseline; return true; }
+bool settings_set_touch_baseline(uint32_t baseline)
+{ if (!save_baseline_ok) return false; stored_baseline = baseline; return true; }
+uint32_t settings_touch_sensitivity() { return sensitivity; }
+uint32_t settings_long_touch_duration() { return long_duration; }
 uint32_t millis() { return now; }
 void delay(uint32_t ms) { now += ms; }
 int digitalPinToTouchChannel(uint8_t) { return 5; }
@@ -125,7 +135,19 @@ int main()
     init_fails = true;
     assert(!touch_begin());
     init_fails = false;
+    save_baseline_ok = false;
+    assert(!touch_begin());
+    save_baseline_ok = true;
     assert(touch_begin());
+    assert(stored_baseline == 1000 && touch_threshold() == 60);
+    assert(!touch_set_sensitivity(49) && !touch_set_sensitivity(151));
+    assert(touch_set_sensitivity(150) && touch_threshold() == 40);
+    assert(touch_set_sensitivity(50) && touch_threshold() == 120);
+    assert(touch_set_sensitivity(100));
+    value = 980;
+    now += 60;
+    assert(touch_poll() == touch_event_none);
+    assert(g_touch_baseline == 1000);
     now += 250;
     value = 1100;
     assert(touch_poll() == touch_event_none);
@@ -161,6 +183,7 @@ int main()
     reboot();
     value = 1100;
     assert(touch_begin());
+    assert(g_touch_baseline == 1000);
     assert(touch_poll() == touch_event_none);
     now = 899;
     value = 1000;
@@ -198,6 +221,29 @@ int main()
     now = 5000;
     value = 1000;
     assert(touch_poll() == touch_event_provisioning);
+    cause = ESP_SLEEP_WAKEUP_UNDEFINED;
+    sensitivity = 150;
+    long_duration = 1200;
+    value = 1400;
+    g_touch_initialized = false;
+    g_touch_pressed = false;
+    assert(touch_begin());
+    assert(g_touch_baseline == 1000 && touch_threshold() == 40);
+    assert(!touch_prepare_sleep());
+    value = 1000;
+    assert(touch_prepare_sleep() && wake_threshold == 40);
+    now += 60;
+    value = 1100;
+    assert(touch_poll() == touch_event_none);
+    now += 1000;
+    value = 1000;
+    assert(touch_poll() == touch_event_short);
+    now += 60;
+    value = 1100;
+    assert(touch_poll() == touch_event_none);
+    now += 1200;
+    value = 1000;
+    assert(touch_poll() == touch_event_long);
 }
 """)
             subprocess.run(

@@ -1,6 +1,6 @@
 profiles:
   default:
-    fqbn: esp32:esp32:XIAO_ESP32S3
+    fqbn: esp32:esp32:XIAO_ESP32S3:CPUFreq=160
     platforms:
       - platform: esp32:esp32 (3.3.12)
     libraries:

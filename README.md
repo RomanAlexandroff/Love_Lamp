@@ -53,17 +53,19 @@ been electrically validated. In [`src/config.h`](src/config.h), D0/D1/D4 are
 provisional GPIO choices for warm LED, cold LED, and touch respectively. Verify
 the LED PCB connections, MOSFET gate levels/current, the original touch IC
 isolation, and touch-sensor signal polarity before connecting the controller.
-The current touch threshold and 900 ms long-touch threshold also require
+The touch threshold and default 900 ms long-touch threshold require
 measurement on the assembled lamp.
 
 For a standalone XIAO test, connect a touch electrode to D4. Touch gestures
 are reported on Serial; short touches also report the selected lamp mode.
 D0 and D1 drive the lamp channels, not the XIAO's onboard LED.
-The startup touch baseline and activation threshold are logged for calibration.
+The first successful startup measures and saves the untouched touch baseline.
+Leave the touch surface untouched during this initial calibration. Later boots
+reuse that baseline; it is not automatically recalibrated.
 For touch troubleshooting, `touch_debug_logging` in `src/config.h` enables
 raw readings, the current baseline and threshold, and the detected state every
-250 ms while awake. It is currently enabled; set it to `false` after testing.
-Start the lamp without touching the electrode, then record several seconds
+250 ms while awake. Start the lamp without touching the electrode, then record
+several seconds
 untouched, during a five-second hold, and after release. These logs are not
 continuous during deep sleep.
 
@@ -71,6 +73,8 @@ Battery monitoring uses the sign's five-sample, 12-bit ADC approach, at
 100 ms intervals and 12 dB attenuation. ADC1 channel 5 is XIAO D5 (GPIO6);
 its averaged raw count is not millivolts or a percentage, and must be
 calibrated for the sensing circuit. Battery readings do not gate provisioning.
+The first successful five-sample average is printed to Serial once per boot;
+ADC failures are reported separately.
 The XIAO ESP32-S3 BAT pad is not internally connected to this ADC.
 An unconnected D5 can float and produce a misleading reading; a 4.2 V battery
 must not be connected directly to a GPIO. The XIAO's onboard charger must not
@@ -81,13 +85,14 @@ waits for network work to finish, then sleeps with touch and timer wake enabled.
 The timer schedules the next Telegram check approximately 10 minutes after the
 last attempt. It stays awake while the lamp is lit, an animation runs, the
 setup portal is active, or OTA work is pending. Lamp mode, animation state and
-configuration are retained in NVS; the touch baseline and OTA schedule use
+configuration and touch baseline are retained in NVS; the OTA schedule uses
 RTC memory across deep sleep.
 
-Touch wake reuses the saved untouched baseline and treats a wake-triggering
-touch as already pressed. Its duration includes Arduino startup time, but not
-the entire ROM/bootloader wake time. Consequently the gesture boundaries and
-wake sensitivity must be measured and calibrated on the assembled device.
+Touch wake reuses the saved untouched baseline and checks whether the sensor
+is still active after startup. A touch released before this check can be
+missed. A detected wake touch's duration includes Arduino startup time, but not
+the entire ROM/bootloader wake time. Wake sensitivity must be tested on the
+assembled device.
 
 ## First-time setup
 
@@ -101,6 +106,21 @@ closes if no device connects within two minutes, or when the connected device
 disconnects. Provisioning never starts automatically and does not depend on
 the battery reading.
 
+The brightness slider and credential fields share one save button. The
+brightness defaults to 100% and scales all lamp modes, communication
+animations, and feedback. At 0%, even feedback flashes are dark. Enter only
+the credentials to change; blank fields retain their saved values. A saved
+Wi-Fi password cannot be cleared by leaving the field blank.
+
+The touch sensitivity slider ranges from 50% to 150%, with the original 6%
+baseline threshold (minimum 40 raw counts) at 100%. Higher sensitivity lowers
+the threshold. **Apply** temporarily tests a setting while the portal remains
+open; **Restore default** moves the slider to 100%. **Save and exit** persists
+the slider and the long-touch duration (100-4999 ms). Cancel, disconnect, or
+timeout discards an unsaved sensitivity test. A fixed calibration does not
+guarantee identical behavior when grounding, charging, or surroundings change;
+test both normal touch and deep-sleep wake in those conditions.
+
 The setup network is open and unencrypted. Anyone nearby can connect first and
 access the portal or observe credentials entered there; use it in a trusted
 place and do not add real credentials to the repository.
@@ -110,19 +130,20 @@ light cycle. A short touch cancels it; a long touch cancels it and attempts to
 send a randomly selected Czech affectionate reply. A short touch also queues
 "Your sign of affection has been noticed" for the configured Telegram chat.
 If offline, the confirmation is retained and retried when connectivity returns.
-During each one-minute
-illuminated phase, both channels smoothly vary in brightness and color mix
-using randomized 2-8 second transitions. Each phase is followed by two minutes
-of darkness; the cycle ends after 12 hours or a touch.
+The first illuminated phase lasts three minutes, followed by two minutes of
+darkness. Subsequent phases repeat one minute of light and two minutes of
+darkness. During each illuminated phase, a double heartbeat pulses the
+brightness while the warm/cold mix changes over randomized 2-8 second
+transitions. The cycle ends after 12 hours or a touch.
 
 A long touch released before five seconds retains the reply behavior; a
 five-second hold opens provisioning without sending a reply or changing the
-lamp mode. A successfully sent reply produces two warm brightness pulses. An offline or
-failed initial attempt produces three brief cold pulses; retry failures do not
-repeat the warning. A queued reply that is eventually sent produces the
-success animation. The preceding lamp mode or incoming animation resumes
-after feedback. These animations use 5 kHz PWM on the warm and cold GPIOs;
-normal lamp modes remain at full brightness. PWM and touch behavior must be
+lamp mode. A long touch produces two warm brightness pulses immediately as
+confirmation of the gesture, regardless of message delivery. Send failures
+are logged and queued messages are retried; they do not produce light feedback.
+The preceding lamp mode resumes after feedback. These animations use 5 kHz PWM
+on the warm and cold GPIOs;
+all output is scaled by the saved brightness. PWM and touch behavior must be
 checked on the actual lamp.
 
 `/ota` queues an immediate
@@ -135,6 +156,11 @@ cycles warm, cold, mixed, and off. Telegram polling is currently once every
 polling from its saved update offset when connectivity returns. Telegram
 requests and OTA downloads run on worker tasks, so network
 timeouts do not block touch sampling or animation timing in the Arduino loop.
+`/status` replies in the configured chat with the firmware version, UTC system
+time, connected Wi-Fi SSID and signal strength in dBm, raw battery ADC average,
+light state, and saved brightness percentage. A battery reading is unavailable
+until a valid
+average exists. Commands beginning with `/` do not start a light animation.
 The active-cycle flag and synchronized start time are stored in NVS so the
 12-hour limit and current animation phase can be restored after a reboot. If
 the clock cannot be synchronized after a reboot, the cycle runs from the boot

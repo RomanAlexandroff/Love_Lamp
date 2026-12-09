@@ -9,6 +9,7 @@ static uint32_t g_battery_total = 0;
 static uint8_t g_battery_samples = 0;
 static int g_battery_average = 0;
 static bool g_battery_valid = false;
+static bool g_battery_logged = false;
 
 void battery_begin(void)
 {
@@ -81,7 +82,23 @@ void battery_update(void)
 		g_battery_valid = true;
 		g_battery_total = 0;
 		g_battery_samples = 0;
+		if (!g_battery_logged)
+		{
+			diagnostics_log(diagnostic_info,
+				"battery",
+				"Average ADC reading: %d (raw 12-bit count)",
+				g_battery_average);
+			g_battery_logged = true;
+		}
 	}
+}
+
+bool battery_get_raw(int *reading)
+{
+	if (reading == nullptr || !g_battery_valid)
+		return (false);
+	*reading = g_battery_average;
+	return (true);
 }
 
 bool battery_provisioning_power_available(void)

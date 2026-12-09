@@ -2,6 +2,7 @@
 #include "config.h"
 
 static t_lamp_mode g_lamp_mode = lamp_mode_off;
+static uint8_t g_brightness = 100;
 static uint16_t g_warm_level = 256;
 static uint16_t g_cold_level = 256;
 
@@ -9,6 +10,8 @@ static bool lamp_write_levels(uint8_t warm, uint8_t cold)
 {
 	bool success;
 
+	warm = (static_cast<uint32_t>(warm) * g_brightness + 50) / 100;
+	cold = (static_cast<uint32_t>(cold) * g_brightness + 50) / 100;
 	success = true;
 	if (g_warm_level != warm)
 	{
@@ -52,6 +55,7 @@ bool lamp_begin(void)
 		return (false);
 	}
 	g_lamp_mode = lamp_mode_off;
+	g_brightness = settings_brightness();
 	return (lamp_write_levels(0, 0));
 }
 
@@ -80,6 +84,19 @@ void lamp_set_mode(t_lamp_mode mode)
 t_lamp_mode lamp_get_mode(void)
 {
 	return (g_lamp_mode);
+}
+
+uint8_t lamp_get_brightness(void)
+{
+	return (g_brightness);
+}
+
+bool lamp_set_brightness(uint8_t percent)
+{
+	if (!settings_set_brightness(percent))
+		return (false);
+	g_brightness = percent;
+	return (true);
 }
 
 void lamp_set_animation_levels(uint8_t warm, uint8_t cold)

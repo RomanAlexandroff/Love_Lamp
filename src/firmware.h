@@ -26,12 +26,6 @@ typedef enum e_touch_event
 	touch_event_provisioning
 } t_touch_event;
 
-typedef enum e_reply_result
-{
-	reply_result_sent,
-	reply_result_failed
-} t_reply_result;
-
 void diagnostics_log(
 	t_diagnostic_level level, const char *component, const char *format, ...);
 
@@ -60,6 +54,14 @@ uint64_t settings_communication_started_at_epoch(void);
 void settings_set_communication_cycle(bool active, uint64_t started_at_epoch);
 uint8_t settings_lamp_mode(void);
 void settings_set_lamp_mode(uint8_t mode);
+uint8_t settings_brightness(void);
+bool settings_set_brightness(uint8_t percent);
+bool settings_touch_baseline(uint32_t *baseline);
+bool settings_set_touch_baseline(uint32_t baseline);
+uint32_t settings_touch_sensitivity(void);
+bool settings_set_touch_sensitivity(uint32_t sensitivity);
+uint32_t settings_long_touch_duration(void);
+bool settings_set_long_touch_duration(uint32_t duration);
 bool settings_save_network(const char *ssid,
 	const char *password,
 	const char *bot_token,
@@ -69,11 +71,14 @@ bool settings_has_telegram_credentials(void);
 
 void battery_begin(void);
 void battery_update(void);
+bool battery_get_raw(int *reading);
 bool battery_provisioning_power_available(void);
 
 bool lamp_begin(void);
 void lamp_set_mode(t_lamp_mode mode);
 t_lamp_mode lamp_get_mode(void);
+uint8_t lamp_get_brightness(void);
+bool lamp_set_brightness(uint8_t percent);
 void lamp_set_animation_levels(uint8_t warm, uint8_t cold);
 
 void animation_begin(void);
@@ -82,7 +87,7 @@ void animation_cancel(void);
 void animation_update(void);
 bool animation_is_active(void);
 bool animation_is_illuminated(void);
-void animation_start_feedback(t_reply_result result);
+void animation_start_touch_feedback(void);
 void animation_start_provisioning_feedback(void);
 bool animation_feedback_is_active(void);
 bool animation_get_levels(uint8_t *warm, uint8_t *cold);
@@ -92,6 +97,9 @@ t_touch_event touch_poll(void);
 bool touch_prepare_sleep(void);
 void touch_cancel_sleep(void);
 bool touch_is_pressed(void);
+uint32_t touch_get_sensitivity(void);
+bool touch_set_sensitivity(uint32_t sensitivity);
+void touch_set_long_duration(uint32_t duration);
 
 bool wifi_begin(void);
 void wifi_update(void);
@@ -107,7 +115,6 @@ bool telegram_take_incoming_message(void);
 bool telegram_take_ota_request(void);
 bool telegram_send_affectionate_message(void);
 bool telegram_send_animation_acknowledgement(void);
-bool telegram_take_reply_result(t_reply_result *result);
 bool telegram_send_status(const char *text);
 bool telegram_prepare_sleep(bool require_poll);
 void telegram_cancel_sleep(void);
