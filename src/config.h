@@ -5,7 +5,7 @@
 
 namespace lamp_config
 {
-	constexpr char firmware_version[] = "0.1.6";
+	constexpr char firmware_version[] = "0.1.7";
 	constexpr char device_id[] = "xiao-esp32s3";
 	constexpr char ota_manifest_url[] =
 		"https://raw.githubusercontent.com/RomanAlexandroff/Love_Lamp/main/ota/"

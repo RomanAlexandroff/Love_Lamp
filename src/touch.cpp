@@ -129,16 +129,12 @@ bool touch_begin(void)
 		{
 			if (!touch_read(&value))
 				return (false);
-			if (touch_is_active(value) || animation_dark_sleep_wakeup() ||
-				lamp_lit_deep_sleep_wakeup())
+			if (touch_is_active(value))
 			{
 				g_touch_pressed = true;
 				g_touch_pressed_at = millis();
-				if (touch_is_active(value))
-				{
-					g_touch_active_observed = true;
-					g_touch_last_active_at = g_touch_pressed_at;
-				}
+				g_touch_active_observed = true;
+				g_touch_last_active_at = g_touch_pressed_at;
 			}
 			else
 				diagnostics_log(diagnostic_warning,
@@ -351,11 +347,20 @@ void touch_cancel_sleep(void)
 
 void touch_resume_light_sleep(void)
 {
+	uint32_t value;
+
 	if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TOUCHPAD)
 		return;
+	if (!touch_read(&value) || !touch_is_active(value))
+	{
+		diagnostics_log(diagnostic_warning, "touch",
+			"Light-sleep touch wake ignored: sensor not active");
+		return;
+	}
 	g_touch_pressed = true;
 	g_touch_pressed_at = millis();
-	g_touch_active_observed = false;
+	g_touch_last_active_at = g_touch_pressed_at;
+	g_touch_active_observed = true;
 	g_touch_release_pending = false;
 	g_touch_provisioning_reported = false;
 }

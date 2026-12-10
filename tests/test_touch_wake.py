@@ -236,13 +236,12 @@ int main()
     assert(touch_prepare_sleep());
     assert(wake_threshold == 60);
     reboot();
+    // A wake with an idle sensor must never become a touch.
     dark_wakeup = true;
     value = 1000;
     now = 1500;
     assert(touch_begin());
-    assert(touch_poll() == touch_event_none);
-    now += 60;
-    assert(touch_poll() == touch_event_short);
+    assert(!touch_is_pressed());
     now += 60;
     assert(touch_poll() == touch_event_none);
     dark_wakeup = false;
@@ -250,12 +249,20 @@ int main()
     reboot();
     value = 1000;
     assert(touch_begin());
-    assert(touch_poll() == touch_event_none);
+    assert(!touch_is_pressed());
     now += 60;
-    assert(touch_poll() == touch_event_short);
+    assert(touch_poll() == touch_event_none);
     lit_wakeup = false;
     now += 60;
     touch_resume_light_sleep();
+    assert(!touch_is_pressed());
+    now += lamp_config::touch_release_debounce_ms;
+    assert(touch_poll() == touch_event_none);
+    value = 1100;
+    touch_resume_light_sleep();
+    assert(touch_is_pressed());
+    value = 1000;
+    now += 15;
     assert(touch_poll() == touch_event_none);
     now += lamp_config::touch_release_debounce_ms;
     assert(touch_poll() == touch_event_short);
@@ -382,31 +389,31 @@ int main()
     lit_wakeup = false;
     value = 1000;
     assert(touch_begin());
-    touch_resume_light_sleep();
     value = 1100;
+    touch_resume_light_sleep();
     release_at = now + 150;
     touch_capture_wake();
     now += 1500;
     assert(touch_poll() == touch_event_short);
 
     // A genuinely held wake still produces a long touch.
-    touch_resume_light_sleep();
     value = 1100;
+    touch_resume_light_sleep();
     release_at = now + 1100;
     touch_capture_wake();
     assert(touch_poll() == touch_event_long);
 
     // A scheduling gap must not turn a short wake into a long touch.
-    touch_resume_light_sleep();
     value = 1100;
+    touch_resume_light_sleep();
     release_at = now + 100;
     delay_extra = 1000;
     touch_capture_wake();
     assert(touch_poll() == touch_event_short);
 
     // An observed long hold remains long if a later gap crosses five seconds.
-    touch_resume_light_sleep();
     value = 1100;
+    touch_resume_light_sleep();
     stall_at = now + 1200;
     stall_duration = 5000;
     release_at = stall_at + 100;
@@ -414,8 +421,8 @@ int main()
     assert(touch_poll() == touch_event_long);
 
     // A five-second wake hold still starts provisioning once.
-    touch_resume_light_sleep();
     value = 1100;
+    touch_resume_light_sleep();
     touch_capture_wake();
     assert(touch_poll() == touch_event_provisioning);
     assert(touch_is_pressed());
@@ -426,6 +433,7 @@ int main()
     assert(touch_poll() == touch_event_none);
 
     // A sensor read failure must not trap startup in wake capture.
+    value = 1100;
     touch_resume_light_sleep();
     read_fails = true;
     touch_capture_wake();
