@@ -1,5 +1,6 @@
 #include "firmware.h"
 #include <esp_sleep.h>
+#include <esp_system.h>
 #include "config.h"
 
 bool power_network_frequency(void)
@@ -20,6 +21,28 @@ void power_idle_frequency(void)
 	if (!setCpuFrequencyMhz(lamp_config::power_idle_cpu_mhz))
 		diagnostics_log(diagnostic_error, "power",
 			"Could not set idle CPU frequency");
+}
+
+void power_handle_brownout(void)
+{
+	esp_err_t result;
+
+	if (esp_reset_reason() != ESP_RST_BROWNOUT)
+		return;
+	diagnostics_log(diagnostic_error, "power",
+		"Brownout reset: battery is depleted; lamp off");
+	settings_set_lamp_mode(lamp_mode_off);
+	if (!lamp_hold_dark_for_sleep())
+		return;
+	power_idle_frequency();
+	result = esp_sleep_enable_timer_wakeup(
+		static_cast<uint64_t>(lamp_config::brownout_sleep_ms) * 1000);
+	if (result != ESP_OK)
+		return;
+	if (touch_begin())
+		touch_prepare_sleep();
+	Serial.flush();
+	esp_deep_sleep_start();
 }
 
 void power_update(void)

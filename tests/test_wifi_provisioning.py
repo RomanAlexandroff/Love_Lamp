@@ -2,9 +2,29 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+from html.parser import HTMLParser
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+class ManualTextParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_manual = False
+        self.text = ""
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "main":
+            self.in_manual = True
+
+    def handle_endtag(self, tag):
+        if tag == "main":
+            self.in_manual = False
+
+    def handle_data(self, data):
+        if self.in_manual:
+            self.text += data
 
 
 class WifiProvisioningTests(unittest.TestCase):
@@ -117,6 +137,7 @@ public:
 """)
             (path / "test.cpp").write_text("""
 #include <cassert>
+#include <iostream>
 #include "wifi.cpp"
 
 FakeWiFi WiFi;
@@ -204,8 +225,12 @@ int main()
     assert(portal_server.status == 403 && current_sensitivity == 100);
     portal_server.handlers["/animation-preview"]();
     assert(portal_server.status == 403 && !preview_active);
+    assert(portal_server.handlers.count("/manual"));
+    portal_server.handlers["/manual"]();
+    assert(portal_server.status == 403);
     portal_server.current_client.address = 1;
     portal_server.handlers["/"]();
+    assert(portal_server.body.find("href='/manual'") != std::string::npos);
     assert(portal_server.body.find("Uložit a ukončit") != std::string::npos);
     assert(portal_server.body.find("Zrušit") != std::string::npos);
     assert(portal_server.body.find("Pokročilé nastavení") != std::string::npos);
@@ -219,6 +244,10 @@ int main()
     assert(portal_server.body.find("value='29'") != std::string::npos);
     assert(portal_server.body.find("value='0' selected") != std::string::npos);
     assert(portal_server.body.find("action='/brightness'") == std::string::npos);
+    portal_server.handlers["/manual"]();
+    assert(portal_server.status == 200);
+    assert(portal_server.body.find("href='/'") != std::string::npos);
+    std::cout << portal_server.body;
     portal_server.args["animation"] = "29";
     portal_server.handlers["/animation-preview"]();
     assert(portal_server.status == 200 && preview_active);
@@ -414,7 +443,69 @@ int main()
                  str(path / "test.cpp"), "-o", str(path / "wifi_test")],
                 check=True,
             )
-            subprocess.run([str(path / "wifi_test")], check=True)
+            result = subprocess.run(
+                [str(path / "wifi_test")], check=True, capture_output=True,
+                text=True,
+            )
+            parser = ManualTextParser()
+            parser.feed(result.stdout)
+            expected = (
+                "Uživatelská příručka\n\n"
+                "Jak lampičku rozsvítím?\n"
+                "Krátce se dotkni dotykového tlačítka. Každý další dotyk "
+                "přepne světlo: teplé → studené → obě barvy → vypnuto - "
+                "a takhle dokola.\n\n"
+                "Jak Romanovi pošlu vzkaz, že na něj myslím?\n"
+                "Podrž dotykové tlačítko asi jednu sekundu a pak ho pusť. "
+                "Lampička dvakrát jemně zabliká teplým světlem, aby ti dala "
+                "vědět, že dotyk rozpoznala a milý vzkaz už letí Romanovi. "
+                "Takto můžeš poslat vzkaz, ať je lampička vypnutá, svítí, "
+                "hraje světlem, nabíjí se nebo má otevřené nastavení.\n\n"
+                "Co znamená, když lampička najednou sama začne hrát světlem?\n"
+                "To znamená, že Roman na tebe myslí =) Tomu se říká "
+                "světelná animace — je mnohem delší než krátká bliknutí, "
+                "kterými lampička potvrzuje dotyk nebo otevření nastavení.\n"
+                "Nejprve bude animace svítit tři minuty, pak lampička na dvě "
+                "minuty zhasne. Potom bude střídat minutu animace a dvě "
+                "minuty tmy, dokud ji nezastavíš, nejdéle však 12 hodin.\n\n"
+                "Mohu světelnou animaci zastavit?\n"
+                "Ovšem! Kdykoli se krátce dotkni dotykového tlačítka a "
+                "animace se zastaví. Když místo krátkého dotyku podržíš "
+                "tlačítko asi jednu sekundu, animace se zastaví a lampička "
+                "zároveň pošle Romanovi vzkaz, že na něj myslíš =)\n"
+                "Dotknout se tlačítka můžeš i během tmavé pauzy. Pokud "
+                "lampička hned nezareaguje, zkus dotyk zopakovat. Po "
+                "zastavení animace lampička se se vždycky vrátí do původního "
+                "stavu: pokud předtím svítila studeným světlem, bude zase "
+                "svítit studeně; pokud byla vypnutá, zase se vypne.\n\n"
+                "Jak otevřu Nastavení?\n"
+                "Dotkni se dotykového tlačítka a podrž ho dokud lampička "
+                "dvakrát rychle studeně neblikne. V telefonu se pak připoj "
+                "k Wi-Fi White Love Lamp. Automatický se otevře stránka - "
+                "občas to může nějakou dobu trvat. Pokud se stránka neotevře "
+                "sama, napiš do prohlížeče 192.168.4.1. Když se nikdo "
+                "nepřipojí, Nastavení se po dvou minutách automaticky "
+                "zavře.\n\n"
+                "Jak změním jas nebo světelnou animaci?\n"
+                "V Nastavení uprav jas a klepni na Uložit a ukončit. "
+                "V Pokročilém nastavení si můžeš vybrat takovou světelnou "
+                "animaci, kterou chceš aby ti ukazovala, že Roman na tebe "
+                "myslí. Animaci můžeš nejdřív vyzkoušet tlačítkem Přehrát. "
+                "Když se ti bude líbit, klepni na Použít.\n"
+                "Při nulovém jasu neuvidíš světlo, animaci ani potvrzovací "
+                "bliknutí.\n\n"
+                "Jak poznám vybitou baterii?\n"
+                "Světlo může slábnout a lampička nemusí reagovat na dotyk. "
+                "Při velmi nízkém napětí se může také sama vypnout. Stačí ji "
+                "připojit k nabíječce 5V, napříklád kterou nabijíš mobil.\n\n"
+                "Co znamenají kontrolky nabíjení?\n"
+                "Kontrolky nabíjení jsou vidět zespodu lampičky, nejlépe "
+                "když je vypnutá.\n"
+                "🔴 Červená: baterie se nabíjí.\n"
+                "🟢 Zelená: baterie je plně nabitá a nabíjení skončilo.\n\n\n"
+                "S láskou, Roman 💛"
+            )
+            self.assertEqual(parser.text, expected)
 
 
 if __name__ == "__main__":

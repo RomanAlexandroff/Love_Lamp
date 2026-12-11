@@ -38,10 +38,16 @@ void esp_deep_sleep_start();
 int esp_light_sleep_start();
 const char *esp_err_to_name(int);
 """)
+            (path / "esp_system.h").write_text("""
+#pragma once
+enum esp_reset_reason_t { ESP_RST_POWERON, ESP_RST_BROWNOUT };
+esp_reset_reason_t esp_reset_reason();
+""")
             (path / "test.cpp").write_text("""
 #include <cassert>
 #include "firmware.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
 
 SerialType Serial;
 static uint32_t now = 1000;
@@ -56,6 +62,13 @@ static int dark_saved = 0, ota_saved = 0;
 static int sleep_calls = 0, touch_calls = 0, cancelled = 0;
 static int light_calls = 0, held = 0, resumed = 0, captured = 0, deferred = 0;
 static int frequency = 160;
+static esp_reset_reason_t reset_reason = ESP_RST_POWERON;
+static int stored_mode = 5, begun = 0;
+static bool hold_ok = true;
+esp_reset_reason_t esp_reset_reason() { return reset_reason; }
+void settings_set_lamp_mode(uint8_t m) { stored_mode = m; }
+bool lamp_hold_dark_for_sleep() { return hold_ok; }
+bool touch_begin() { begun++; return true; }
 static bool frequency_fails = false;
 static int light_result = ESP_OK;
 static uint64_t timer_interval = 0;
@@ -97,6 +110,18 @@ int esp_light_sleep_start() { light_calls++; return light_result; }
 
 int main()
 {
+    power_handle_brownout();
+    assert(sleep_calls == 0 && stored_mode == 5);
+    reset_reason = ESP_RST_BROWNOUT;
+    hold_ok = false;
+    power_handle_brownout();
+    assert(sleep_calls == 0 && stored_mode == lamp_mode_off);
+    hold_ok = true;
+    power_handle_brownout();
+    assert(sleep_calls == 1 && touch_calls == 1 && begun == 1);
+    assert(timer_interval == 1800000000ULL);
+    sleep_calls = 0; touch_calls = 0; timer_interval = 0;
+    reset_reason = ESP_RST_POWERON;
     lit = true; power_update(); lit = false;
     animation = true; power_update(); animation = false;
     feedback = true; power_update(); feedback = false;

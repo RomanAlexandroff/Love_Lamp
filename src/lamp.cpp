@@ -191,6 +191,18 @@ bool lamp_prepare_lit_deep_sleep(void)
 	return (true);
 }
 
+bool lamp_hold_dark_for_sleep(void)
+{
+	rtc_gpio_hold_dis(static_cast<gpio_num_t>(lamp_config::warm_led_pin));
+	rtc_gpio_hold_dis(static_cast<gpio_num_t>(lamp_config::cold_led_pin));
+	g_lit_sleep_held = true;
+	if (lamp_hold_pin(lamp_config::warm_led_pin, false) &&
+		lamp_hold_pin(lamp_config::cold_led_pin, false))
+		return (true);
+	lamp_cancel_lit_deep_sleep();
+	return (false);
+}
+
 void lamp_cancel_lit_deep_sleep(void)
 {
 	esp_err_t warm_result;

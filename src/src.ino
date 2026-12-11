@@ -14,6 +14,7 @@ void setup()
 	delay(100);
 
 	configuration_ready = settings_begin();
+	power_handle_brownout();
 	application_ready = application_begin();
 	if (!configuration_ready)
 	{

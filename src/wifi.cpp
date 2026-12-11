@@ -36,6 +36,7 @@ bool wifi_defer_animation_network(void);
 bool wifi_start_provisioning_portal(void);
 void wifi_stop_provisioning_portal(void);
 void wifi_handle_portal_root(void);
+void wifi_handle_portal_manual(void);
 void wifi_handle_portal_save(void);
 void wifi_handle_portal_cancel(void);
 void wifi_handle_touch_preview(void);
@@ -45,6 +46,7 @@ void wifi_handle_animation_apply(void);
 bool wifi_portal_request_allowed(void);
 bool wifi_parse_number(const String &value, uint32_t *number);
 String wifi_provisioning_page(const String &status);
+String wifi_manual_page(void);
 String wifi_message_page(const char *message);
 
 const char portal_style[] =
@@ -77,6 +79,10 @@ const char portal_style[] =
 	".cancel{width:100%;margin-top:10px;background:transparent;color:#6b7285}"
 	".footer{margin:20px 0 0;text-align:center;font-size:.7rem;"
 	"color:#b5bac6}"
+	".manual{white-space:pre-line;line-height:1.55}"
+	".manual h1{margin-bottom:0}"
+	".manual-link{display:block;margin:20px 0;text-align:center;"
+	"color:#a12750}"
 	"</style>";
 
 void wifi_handle_event(arduino_event_id_t event, arduino_event_info_t info)
@@ -242,6 +248,14 @@ void wifi_handle_portal_root(void)
 		return;
 	portal_server.send(
 		200, "text/html; charset=utf-8", wifi_provisioning_page(""));
+}
+
+void wifi_handle_portal_manual(void)
+{
+	if (!wifi_portal_request_allowed())
+		return;
+	portal_server.send(
+		200, "text/html; charset=utf-8", wifi_manual_page());
 }
 
 bool wifi_portal_request_allowed(void)
@@ -421,7 +435,8 @@ String wifi_provisioning_page(const String &status)
 		   "initial-scale=1'><title>Nastavení lampy</title>";
 	page += portal_style;
 	page += "</head><body><div class='card'><h1>Nastavení lampy</h1>"
-			"<p class='hint'>Prázdná pole ponechají uložené hodnoty.</p>";
+			"<p class='hint'>Prázdná pole ponechají uložené hodnoty.</p>"
+			"<a class='manual-link' href='/manual'>Uživatelská příručka</a>";
 	if (!status.isEmpty())
 	{
 		page += "<div class='status'>" + status + "</div>";
@@ -517,6 +532,77 @@ String wifi_provisioning_page(const String &status)
 	return (page);
 }
 
+String wifi_manual_page(void)
+{
+	String page;
+
+	page = "<!doctype html><html lang='cs'><head><meta charset='utf-8'>"
+		   "<meta name='viewport' content='width=device-width,"
+		   "initial-scale=1'><title>Uživatelská příručka</title>";
+	page += portal_style;
+	page += "</head><body><div class='card'><main class='manual'>"
+			"<h1>Uživatelská příručka</h1>\n\n"
+			"<strong>Jak lampičku rozsvítím?</strong>\n"
+			"Krátce se dotkni dotykového tlačítka. Každý další dotyk "
+			"přepne světlo: teplé → studené → obě barvy → vypnuto - "
+			"a takhle dokola.\n\n"
+			"<strong>Jak Romanovi pošlu vzkaz, že na něj myslím?</strong>\n"
+			"Podrž dotykové tlačítko asi jednu sekundu a pak ho pusť. "
+			"Lampička dvakrát jemně zabliká teplým světlem, aby ti dala "
+			"vědět, že dotyk rozpoznala a milý vzkaz už letí Romanovi. "
+			"Takto můžeš poslat vzkaz, ať je lampička vypnutá, svítí, "
+			"hraje světlem, nabíjí se nebo má otevřené nastavení.\n\n"
+			"<strong>Co znamená, když lampička najednou sama začne hrát "
+			"světlem?</strong>\n"
+			"To znamená, že Roman na tebe myslí =) Tomu se říká "
+			"<em>světelná animace</em> — je mnohem delší než krátká "
+			"bliknutí, kterými lampička potvrzuje dotyk nebo otevření "
+			"nastavení.\n"
+			"Nejprve bude animace svítit tři minuty, pak lampička na dvě "
+			"minuty zhasne. Potom bude střídat minutu animace a dvě minuty "
+			"tmy, dokud ji nezastavíš, nejdéle však 12 hodin.\n\n"
+			"<strong>Mohu světelnou animaci zastavit?</strong>\n"
+			"Ovšem! Kdykoli se krátce dotkni dotykového tlačítka a animace "
+			"se zastaví. Když místo krátkého dotyku podržíš tlačítko asi "
+			"jednu sekundu, animace se zastaví a lampička zároveň pošle "
+			"Romanovi vzkaz, že na něj myslíš =)\n"
+			"Dotknout se tlačítka můžeš i během tmavé pauzy. Pokud lampička "
+			"hned nezareaguje, zkus dotyk zopakovat. Po zastavení animace "
+			"lampička se vždycky vrátí do původního stavu: pokud předtím "
+			"svítila studeným světlem, bude zase svítit studeně; pokud "
+			"byla vypnutá, zase se vypne.\n\n"
+			"<strong>Jak otevřu Nastavení?</strong>\n"
+			"Dotkni se dotykového tlačítka a podrž ho dokud lampička "
+			"dvakrát rychle studeně neblikne. V telefonu se pak připoj "
+			"k Wi-Fi <strong>White Love Lamp</strong>. Automatický se "
+			"otevře stránka - občas to může nějakou dobu trvat. Pokud se "
+			"stránka neotevře sama, napiš do prohlížeče "
+			"<strong>192.168.4.1</strong>. Když se nikdo nepřipojí, "
+			"Nastavení se po dvou minutách automaticky zavře.\n\n"
+			"<strong>Jak změním jas nebo světelnou animaci?</strong>\n"
+			"V Nastavení uprav jas a klepni na <strong>Uložit a ukončit"
+			"</strong>. V <strong>Pokročilém nastavení</strong> si můžeš "
+			"vybrat takovou světelnou animaci, kterou chceš aby ti "
+			"ukazovala, že Roman na tebe myslí. Animaci můžeš nejdřív "
+			"vyzkoušet tlačítkem <strong>Přehrát</strong>. Když se ti "
+			"bude líbit, klepni na <strong>Použít</strong>.\n"
+			"Při nulovém jasu neuvidíš světlo, animaci ani potvrzovací "
+			"bliknutí.\n\n"
+			"<strong>Jak poznám vybitou baterii?</strong>\n"
+			"Světlo může slábnout a lampička nemusí reagovat na dotyk. "
+			"Při velmi nízkém napětí se může také sama vypnout. Stačí ji "
+			"připojit k nabíječce 5V, napříklád kterou nabijíš mobil.\n\n"
+			"<strong>Co znamenají kontrolky nabíjení?</strong>\n"
+			"Kontrolky nabíjení jsou vidět zespodu lampičky, nejlépe když "
+			"je vypnutá.\n"
+			"🔴 Červená: baterie se nabíjí.\n"
+			"🟢 Zelená: baterie je plně nabitá a nabíjení skončilo.\n\n\n"
+			"<em>S láskou, Roman</em> 💛"
+			"</main><a class='manual-link' href='/'>Zpět na nastavení</a>"
+			"</div></body></html>";
+	return (page);
+}
+
 String wifi_message_page(const char *message)
 {
 	String page;
@@ -543,6 +629,8 @@ bool wifi_begin(void)
 	WiFi.mode(WIFI_STA);
 	WiFi.setSleep(true);
 	portal_server.on("/", HTTP_GET, []() { wifi_handle_portal_root(); });
+	portal_server.on(
+		"/manual", HTTP_GET, []() { wifi_handle_portal_manual(); });
 	portal_server.on("/save", HTTP_POST, []() { wifi_handle_portal_save(); });
 	portal_server.on(
 		"/touch-preview", HTTP_POST, []() { wifi_handle_touch_preview(); });

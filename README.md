@@ -129,6 +129,8 @@ The portal accepts Wi-Fi credentials, a dedicated Telegram bot token, and the
 permitted chat ID. The page is in Czech, has a light, responsive layout, and
 shows only the Wi-Fi name and password and the brightness slider by default;
 all other settings are under **Pokročilé nastavení** (Advanced settings).
+The **Uživatelská příručka** link opens the Czech user manual on a separate
+page, with a link back to the settings.
 Select **Uložit a ukončit** (Save and exit) or **Zrušit** (Cancel) to close it. It also
 closes if no device connects within two minutes, or when the connected device
 disconnects. Provisioning never starts automatically and does not depend on

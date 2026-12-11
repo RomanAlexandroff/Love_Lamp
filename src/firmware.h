@@ -81,6 +81,7 @@ uint8_t lamp_get_brightness(void);
 bool lamp_set_brightness(uint8_t percent);
 void lamp_set_animation_levels(uint8_t warm, uint8_t cold);
 bool lamp_prepare_lit_deep_sleep(void);
+bool lamp_hold_dark_for_sleep(void);
 void lamp_cancel_lit_deep_sleep(void);
 bool lamp_lit_deep_sleep_wakeup(void);
 
@@ -145,6 +146,7 @@ void ota_prepare_dark_sleep(void);
 bool ota_network_needed(void);
 
 void power_update(void);
+void power_handle_brownout(void);
 bool power_network_frequency(void);
 void power_idle_frequency(void);
 

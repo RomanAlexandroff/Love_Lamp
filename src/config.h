@@ -5,7 +5,7 @@
 
 namespace lamp_config
 {
-	constexpr char firmware_version[] = "0.1.7";
+	constexpr char firmware_version[] = "0.1.8";
 	constexpr char device_id[] = "xiao-esp32s3";
 	constexpr char ota_manifest_url[] =
 		"https://raw.githubusercontent.com/RomanAlexandroff/Love_Lamp/main/ota/"
@@ -55,6 +55,7 @@ namespace lamp_config
 
 	constexpr uint32_t 	sleep_idle_delay_ms = 35'000;
 	constexpr uint32_t 	sleep_network_timeout_ms = 60'000;
+	constexpr uint32_t 	brownout_sleep_ms = 30UL * 60UL * 1000UL;
 	constexpr char 		provisioning_ap_name[] = "White Love Lamp";
 	constexpr uint32_t 	provisioning_timeout_ms = 120'000;
 } // namespace lamp_config
