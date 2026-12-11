@@ -346,6 +346,14 @@ bool telegram_poll_updates(bool discard_pending)
 				}
 				continue;
 			}
+			if (text == "/reboot")
+			{
+				settings_set_last_telegram_update_id(next_offset);
+				telegram_send_status("Rebooting.");
+				delay(250);
+				ESP.restart();
+				return (true);
+			}
 			if (text == "/ota")
 			{
 				incoming_message = 1;

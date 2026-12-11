@@ -199,6 +199,9 @@ cycles warm, cold, mixed, and off. Telegram polling is currently once every
 polling from its saved update offset when connectivity returns. Telegram
 requests and OTA downloads run on worker tasks, so network
 timeouts do not block touch sampling or animation timing in the Arduino loop.
+`/reboot` saves the Telegram update offset (so the command is not replayed),
+replies "Rebooting.", and restarts the ESP32-S3 through `ESP.restart()`, a full
+software reset that boots the firmware from the start.
 `/status` replies in the configured chat with the firmware version, UTC system
 time, connected Wi-Fi SSID and signal strength in dBm, raw battery ADC average,
 light state, and saved brightness percentage. A battery reading is unavailable

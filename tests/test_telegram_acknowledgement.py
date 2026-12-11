@@ -32,6 +32,10 @@ public:
 constexpr uint8_t D0 = 1, D1 = 2, D4 = 5;
 uint32_t millis();
 uint32_t esp_random();
+inline void delay(uint32_t) {}
+extern int restarts;
+struct FakeEsp { void restart() { ++restarts; } };
+inline FakeEsp ESP;
 """)
             (path / "hal" / "adc_types.h").write_text("""
 #pragma once
@@ -228,6 +232,7 @@ int battery_reads = 0;
 uint8_t brightness = 75;
 uint32_t offset = 0;
 String pending_reply;
+int restarts = 0;
 uint32_t millis() { return now; }
 uint32_t esp_random() { return 0; }
 uint64_t esp_rtc_get_time_us() { return static_cast<uint64_t>(now) * 1000; }
@@ -360,6 +365,15 @@ int main()
     assert(offset == 15 && posts == previous_posts + 1);
     assert(uxQueueMessagesWaiting(ota_queue) == 1);
     assert(uxQueueMessagesWaiting(incoming_queue) == 1);
+
+    updates = {{40, 999, "/reboot"}};
+    assert(telegram_poll_updates(false));
+    assert(restarts == 0);
+    updates = {{41, 123, "/reboot"}};
+    int reboot_posts = posts;
+    assert(telegram_poll_updates(false));
+    assert(restarts == 1 && posts == reboot_posts + 1 && offset == 42);
+    offset = 15;
 
     updates = {{15, 123, "/status"}};
     post_fails = true;
