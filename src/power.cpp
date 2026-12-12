@@ -45,6 +45,15 @@ void power_handle_brownout(void)
 	esp_deep_sleep_start();
 }
 
+bool power_deep_sleep_wakeup(void)
+{
+	esp_sleep_wakeup_cause_t cause;
+
+	cause = esp_sleep_get_wakeup_cause();
+	return (cause == ESP_SLEEP_WAKEUP_TIMER ||
+		cause == ESP_SLEEP_WAKEUP_TOUCHPAD);
+}
+
 void power_update(void)
 {
 	bool network_ready;
@@ -77,6 +86,7 @@ void power_update(void)
 		return;
 	network_ready = wifi_is_connected() && wifi_time_is_synchronized();
 	if (!dark_sleep && !network_ready &&
+		(telegram_network_needed() || ota_network_needed()) &&
 		millis() < lamp_config::sleep_network_timeout_ms)
 		return;
 	if (!telegram_prepare_sleep(network_ready && !dark_sleep))

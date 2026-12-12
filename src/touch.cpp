@@ -1,6 +1,6 @@
 #include "firmware.h"
 
-#include <driver/touch_sensor.h>
+#include <esp32-hal-touch-ng.h>
 #include <esp_sleep.h>
 #include "config.h"
 
@@ -19,24 +19,21 @@ static bool g_touch_provisioning_reported = false;
 static bool g_touch_initialized = false;
 static bool g_touch_active_observed = false;
 static bool g_touch_read_failed = false;
-static touch_pad_t g_touch_pad;
 static t_touch_event g_touch_wake_event = touch_event_none;
 
 static bool touch_read(uint32_t *value)
 {
-	esp_err_t result;
 	bool already_failed;
 
 	already_failed = g_touch_read_failed;
-	result = touch_pad_read_raw_data(g_touch_pad, value);
-	g_touch_read_failed = result != ESP_OK;
-	if (result != ESP_OK)
+	*value = touchRead(lamp_config::touch_pin);
+	g_touch_read_failed = *value == 0;
+	if (g_touch_read_failed)
 	{
 		if (!already_failed)
 			diagnostics_log(diagnostic_error,
 				"touch",
-				"Could not read touch sensor: %s",
-				esp_err_to_name(result));
+				"Could not read touch sensor");
 		return (false);
 	}
 	return (true);
@@ -45,42 +42,20 @@ static bool touch_read(uint32_t *value)
 static bool touch_driver_begin(void)
 {
 	int pad_number;
-	esp_err_t result;
-	esp_err_t cleanup_result;
+	uint32_t value;
 
 	pad_number = digitalPinToTouchChannel(lamp_config::touch_pin);
-	if (pad_number < 0 || pad_number >= TOUCH_PAD_MAX)
+	if (pad_number < 0)
 	{
 		diagnostics_log(diagnostic_error, "touch", "Invalid touch pin");
 		return (false);
 	}
-	g_touch_pad = static_cast<touch_pad_t>(pad_number);
-	result = touch_pad_init();
-	if (result != ESP_OK)
+	value = touchRead(lamp_config::touch_pin);
+	if (value == 0)
 	{
 		diagnostics_log(diagnostic_error,
 			"touch",
-			"Could not initialize touch sensor: %s",
-			esp_err_to_name(result));
-		return (false);
-	}
-	result = touch_pad_config(g_touch_pad);
-	if (result == ESP_OK)
-		result = touch_pad_set_fsm_mode(TOUCH_FSM_MODE_TIMER);
-	if (result == ESP_OK)
-		result = touch_pad_fsm_start();
-	if (result != ESP_OK)
-	{
-		diagnostics_log(diagnostic_error,
-			"touch",
-			"Could not start touch sensor: %s",
-			esp_err_to_name(result));
-		cleanup_result = touch_pad_deinit();
-		if (cleanup_result != ESP_OK)
-			diagnostics_log(diagnostic_error,
-				"touch",
-				"Could not release touch sensor: %s",
-				esp_err_to_name(cleanup_result));
+			"Could not initialize touch sensor");
 		return (false);
 	}
 	delay(20);
@@ -107,6 +82,24 @@ static bool touch_is_active(uint32_t value)
 	return (value > g_touch_baseline + touch_threshold());
 }
 
+static void touch_begin_wake(uint32_t value)
+{
+	g_touch_pressed = true;
+	g_touch_pressed_at = millis();
+	g_touch_last_active_at = g_touch_pressed_at;
+	g_touch_active_observed = touch_is_active(value);
+	g_touch_release_pending = false;
+	g_touch_provisioning_reported = false;
+	if (!g_touch_active_observed)
+		diagnostics_log(diagnostic_info,
+			"touch",
+			"Touch wake: sensor inactive, reading %lu, baseline %lu, "
+			"threshold %lu",
+			static_cast<unsigned long>(value),
+			static_cast<unsigned long>(g_touch_baseline),
+			static_cast<unsigned long>(touch_threshold()));
+}
+
 bool touch_begin(void)
 {
 	uint64_t total;
@@ -114,6 +107,7 @@ bool touch_begin(void)
 	uint32_t value;
 	esp_sleep_wakeup_cause_t wakeup;
 
+	wakeup = esp_sleep_get_wakeup_cause();
 	if (!touch_driver_begin())
 		return (false);
 	g_touch_release_pending = false;
@@ -121,7 +115,6 @@ bool touch_begin(void)
 	g_touch_active_observed = false;
 	g_touch_sensitivity = settings_touch_sensitivity();
 	g_touch_long_duration = settings_long_touch_duration();
-	wakeup = esp_sleep_get_wakeup_cause();
 	if (settings_touch_baseline(&g_touch_baseline))
 	{
 		g_touch_initialized = true;
@@ -129,18 +122,7 @@ bool touch_begin(void)
 		{
 			if (!touch_read(&value))
 				return (false);
-			if (touch_is_active(value))
-			{
-				g_touch_pressed = true;
-				g_touch_pressed_at = millis();
-				g_touch_active_observed = true;
-				g_touch_last_active_at = g_touch_pressed_at;
-			}
-			else
-				diagnostics_log(diagnostic_warning,
-					"touch",
-					"Touch wake ignored: sensor not active (raw %lu)",
-					static_cast<unsigned long>(value));
+			touch_begin_wake(value);
 		}
 		return (true);
 	}
@@ -207,7 +189,7 @@ t_touch_event touch_poll(void)
 		g_touch_debug_logged_at = millis();
 		diagnostics_log(diagnostic_info,
 			"touch",
-			"Raw: %lu; baseline: %lu; threshold: %lu; active: %u",
+			"Reading: %lu; baseline: %lu; threshold: %lu; active: %u",
 			static_cast<unsigned long>(value),
 			static_cast<unsigned long>(g_touch_baseline),
 			static_cast<unsigned long>(g_touch_baseline + touch_threshold()),
@@ -218,6 +200,14 @@ t_touch_event touch_poll(void)
 		if (touched &&
 			millis() - g_touch_released_at >= lamp_config::touch_debounce_ms)
 		{
+			diagnostics_log(diagnostic_info,
+				"touch",
+				"Touch activation: reading %lu, baseline %lu, delta %lu, "
+				"threshold %lu",
+				static_cast<unsigned long>(value),
+				static_cast<unsigned long>(g_touch_baseline),
+				static_cast<unsigned long>(value - g_touch_baseline),
+				static_cast<unsigned long>(touch_threshold()));
 			g_touch_pressed = true;
 			g_touch_pressed_at = millis();
 			g_touch_last_active_at = g_touch_pressed_at;
@@ -309,27 +299,17 @@ bool touch_prepare_sleep(void)
 {
 	uint32_t value;
 	uint32_t threshold;
-	esp_err_t result;
 
 	if (!g_touch_initialized || g_touch_pressed)
 		return (false);
 	if (!touch_read(&value) || touch_is_active(value))
 		return (false);
 	threshold = touch_threshold();
-	result = touch_pad_sleep_channel_enable(g_touch_pad, true);
-	if (result == ESP_OK)
-		result = touch_pad_sleep_set_threshold(g_touch_pad, threshold);
-	if (result == ESP_OK)
-		result = esp_sleep_enable_touchpad_wakeup();
-	if (result != ESP_OK)
-	{
-		diagnostics_log(diagnostic_error,
-			"touch",
-			"Could not configure touch wake: %s",
-			esp_err_to_name(result));
-		touch_cancel_sleep();
-		return (false);
-	}
+	touchSleepWakeUpEnable(lamp_config::touch_pin, threshold);
+	diagnostics_log(diagnostic_info,
+		"touch",
+		"Requested touch sleep wake threshold %lu",
+		static_cast<unsigned long>(threshold));
 	return (true);
 }
 
@@ -337,11 +317,11 @@ void touch_cancel_sleep(void)
 {
 	esp_err_t result;
 
-	result = touch_pad_sleep_channel_enable(g_touch_pad, false);
+	result = esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TOUCHPAD);
 	if (result != ESP_OK)
 		diagnostics_log(diagnostic_error,
 			"touch",
-			"Could not disable touch sleep channel: %s",
+			"Could not disable touch wake: %s",
 			esp_err_to_name(result));
 }
 
@@ -351,18 +331,9 @@ void touch_resume_light_sleep(void)
 
 	if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TOUCHPAD)
 		return;
-	if (!touch_read(&value) || !touch_is_active(value))
-	{
-		diagnostics_log(diagnostic_warning, "touch",
-			"Light-sleep touch wake ignored: sensor not active");
+	if (!touch_read(&value))
 		return;
-	}
-	g_touch_pressed = true;
-	g_touch_pressed_at = millis();
-	g_touch_last_active_at = g_touch_pressed_at;
-	g_touch_active_observed = true;
-	g_touch_release_pending = false;
-	g_touch_provisioning_reported = false;
+	touch_begin_wake(value);
 }
 
 void touch_capture_wake(void)

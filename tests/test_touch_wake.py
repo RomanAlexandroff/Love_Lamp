@@ -12,7 +12,6 @@ class TouchWakeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
             (path / "hal").mkdir()
-            (path / "driver").mkdir()
             for name in ("touch.cpp", "config.h", "firmware.h"):
                 (path / name).write_text((ROOT / "src" / name).read_text())
             (path / "Arduino.h").write_text("""
@@ -38,26 +37,18 @@ enum esp_sleep_wakeup_cause_t {
     ESP_SLEEP_WAKEUP_TIMER,
     ESP_SLEEP_WAKEUP_TOUCHPAD
 };
+typedef int esp_sleep_source_t;
 enum { ESP_OK = 0 };
 typedef int esp_err_t;
 esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause();
-esp_err_t esp_sleep_enable_touchpad_wakeup();
+esp_err_t esp_sleep_disable_wakeup_source(esp_sleep_source_t);
 const char *esp_err_to_name(esp_err_t);
 """)
-            (path / "driver" / "touch_sensor.h").write_text("""
+            (path / "esp32-hal-touch-ng.h").write_text("""
 #pragma once
 #include <cstdint>
-#include "esp_sleep.h"
-enum touch_pad_t { TOUCH_PAD_MAX = 15 };
-enum touch_fsm_mode_t { TOUCH_FSM_MODE_TIMER };
-esp_err_t touch_pad_init();
-esp_err_t touch_pad_deinit();
-esp_err_t touch_pad_config(touch_pad_t);
-esp_err_t touch_pad_set_fsm_mode(touch_fsm_mode_t);
-esp_err_t touch_pad_fsm_start();
-esp_err_t touch_pad_read_raw_data(touch_pad_t, uint32_t *);
-esp_err_t touch_pad_sleep_channel_enable(touch_pad_t, bool);
-esp_err_t touch_pad_sleep_set_threshold(touch_pad_t, uint32_t);
+uint32_t touchRead(uint8_t);
+void touchSleepWakeUpEnable(uint8_t, uint32_t);
 """)
             (path / "test.cpp").write_text("""
 #include <cassert>
@@ -72,8 +63,13 @@ static uint32_t delay_extra = 0;
 static uint32_t stall_at = 0;
 static uint32_t stall_duration = 0;
 static uint32_t wake_threshold = 0;
+static uint8_t sleep_wake_pin = 0;
+static int sleep_wakeup_calls = 0;
+static int sleep_disable_calls = 0;
+static int sleep_config_logs = 0;
+static unsigned long sleep_config_threshold = 0;
+static int touch_activation_logs = 0;
 static bool read_fails = false;
-static bool init_fails = false;
 static int debug_logs = 0;
 static unsigned long debug_raw = 0, debug_baseline = 0, debug_threshold = 0;
 static unsigned int debug_active = 0;
@@ -107,26 +103,38 @@ void delay(uint32_t ms)
     }
 }
 int digitalPinToTouchChannel(uint8_t) { return 5; }
-int touch_pad_init() { return init_fails ? 1 : ESP_OK; }
-int touch_pad_deinit() { return ESP_OK; }
-int touch_pad_config(touch_pad_t) { return ESP_OK; }
-int touch_pad_set_fsm_mode(touch_fsm_mode_t) { return ESP_OK; }
-int touch_pad_fsm_start() { return ESP_OK; }
-int touch_pad_read_raw_data(touch_pad_t, uint32_t *reading)
+uint32_t touchRead(uint8_t pin)
 {
-    if (read_fails) return 1;
-    *reading = value;
-    return ESP_OK;
+    assert(pin == D4);
+    if (read_fails) return 0;
+    return value;
+}
+void touchSleepWakeUpEnable(uint8_t pin, uint32_t threshold)
+{
+    sleep_wake_pin = pin;
+    wake_threshold = threshold;
+    sleep_wakeup_calls++;
 }
 esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return cause; }
 int esp_sleep_enable_touchpad_wakeup() { return ESP_OK; }
-int touch_pad_sleep_channel_enable(touch_pad_t, bool) { return ESP_OK; }
-int touch_pad_sleep_set_threshold(touch_pad_t, uint32_t threshold)
-{ wake_threshold = threshold; return ESP_OK; }
+int esp_sleep_disable_wakeup_source(esp_sleep_source_t)
+{ sleep_disable_calls++; return ESP_OK; }
 const char *esp_err_to_name(int) { return "error"; }
 void diagnostics_log(t_diagnostic_level, const char *, const char *format, ...)
 {
-    if (std::strncmp(format, "Raw:", 4) != 0) return;
+    if (std::strncmp(format, "Touch activation:", 17) == 0) {
+        touch_activation_logs++;
+        return;
+    }
+    if (std::strncmp(format, "Requested touch sleep wake", 26) == 0) {
+        va_list args;
+        va_start(args, format);
+        sleep_config_threshold = va_arg(args, unsigned long);
+        va_end(args);
+        sleep_config_logs++;
+        return;
+    }
+    if (std::strncmp(format, "Reading:", 8) != 0) return;
     va_list args;
     va_start(args, format);
     debug_raw = va_arg(args, unsigned long);
@@ -158,9 +166,12 @@ void reboot()
 
 int main()
 {
-    init_fails = true;
+    int previous_wakeups;
+    int previous_disables;
+
+    read_fails = true;
     assert(!touch_begin());
-    init_fails = false;
+    read_fails = false;
     save_baseline_ok = false;
     assert(!touch_begin());
     save_baseline_ok = true;
@@ -235,27 +246,53 @@ int main()
     read_fails = false;
     assert(touch_prepare_sleep());
     assert(wake_threshold == 60);
+    assert(sleep_wakeup_calls == 1 && sleep_wake_pin == D4);
+    assert(sleep_config_logs == 1 && sleep_config_threshold == 60);
+    previous_wakeups = sleep_wakeup_calls;
+    value = 1100;
+    assert(!touch_prepare_sleep());
+    assert(sleep_wakeup_calls == previous_wakeups);
+    value = 1000;
+    previous_disables = sleep_disable_calls;
+    touch_cancel_sleep();
+    assert(sleep_disable_calls == previous_disables + 1);
     reboot();
-    // A wake with an idle sensor must never become a touch.
+    // A hardware touch wake with a still-settling sensor is a short touch.
     dark_wakeup = true;
     value = 1000;
     now = 1500;
     assert(touch_begin());
-    assert(!touch_is_pressed());
+    assert(touch_is_pressed());
     now += 60;
     assert(touch_poll() == touch_event_none);
+    now += lamp_config::touch_release_debounce_ms + 60;
+    assert(touch_poll() == touch_event_short);
     dark_wakeup = false;
     lit_wakeup = true;
     reboot();
     value = 1000;
     assert(touch_begin());
-    assert(!touch_is_pressed());
-    now += 60;
-    assert(touch_poll() == touch_event_none);
+    assert(touch_is_pressed());
+    now += lamp_config::touch_release_debounce_ms + 120;
+    touch_poll();
+    now += lamp_config::touch_release_debounce_ms + 120;
+    assert(touch_poll() == touch_event_short);
     lit_wakeup = false;
+    // Ordinary idle deep sleep also honors a released touch wake.
+    reboot();
+    value = 1000;
+    assert(touch_begin());
+    touch_capture_wake();
+    assert(touch_poll() == touch_event_short);
     now += 60;
+    cause = ESP_SLEEP_WAKEUP_TIMER;
     touch_resume_light_sleep();
     assert(!touch_is_pressed());
+    cause = ESP_SLEEP_WAKEUP_TOUCHPAD;
+    touch_resume_light_sleep();
+    assert(touch_is_pressed());
+    touch_capture_wake();
+    assert(touch_poll() == touch_event_short);
     now += lamp_config::touch_release_debounce_ms;
     assert(touch_poll() == touch_event_none);
     value = 1100;
@@ -287,6 +324,7 @@ int main()
     assert(touch_poll() == touch_event_none);
     now += 60;
     assert(touch_poll() == touch_event_long);
+    assert(touch_activation_logs > 0);
     now += 15;
     value = 1100;
     assert(touch_poll() == touch_event_none);
@@ -327,7 +365,10 @@ int main()
     assert(g_touch_baseline == 1000 && touch_threshold() == 40);
     assert(!touch_prepare_sleep());
     value = 1000;
+    previous_wakeups = sleep_wakeup_calls;
     assert(touch_prepare_sleep() && wake_threshold == 40);
+    assert(sleep_wakeup_calls == previous_wakeups + 1 &&
+        sleep_config_threshold == 40);
     now += 60;
     value = 1100;
     assert(touch_poll() == touch_event_none);

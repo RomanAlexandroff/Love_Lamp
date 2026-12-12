@@ -35,6 +35,8 @@ typedef int esp_err_t;
 constexpr int ESP_OK = 0;
 int esp_sleep_enable_timer_wakeup(uint64_t);
 void esp_deep_sleep_start();
+enum esp_sleep_wakeup_cause_t { ESP_SLEEP_WAKEUP_TIMER = 4, ESP_SLEEP_WAKEUP_TOUCHPAD = 5 };
+esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause();
 int esp_light_sleep_start();
 const char *esp_err_to_name(int);
 """)
@@ -55,7 +57,7 @@ static bool lit = false, animation = false, pressed = false, portal = false;
 static uint8_t brightness = 100;
 static bool feedback = false;
 static bool ota_ready = true, telegram_ready = true, network = true;
-static bool ota_dark_ready = true;
+static bool ota_dark_ready = true, net_needed = true;
 static bool touch_ready = true, wifi_stop = true;
 static uint32_t dark_remaining = 0;
 static int dark_saved = 0, ota_saved = 0;
@@ -88,6 +90,8 @@ void ota_prepare_dark_sleep() { ota_saved++; }
 bool touch_is_pressed() { return pressed; }
 bool wifi_provisioning_is_active() { return portal; }
 bool ota_sleep_ready() { return ota_ready; }
+bool telegram_network_needed() { return net_needed; }
+bool ota_network_needed() { return false; }
 bool wifi_is_connected() { return network; }
 bool wifi_time_is_synchronized() { return network; }
 bool telegram_prepare_sleep(bool require_poll)
@@ -106,6 +110,7 @@ void wifi_defer_after_light_sleep() { assert(captured == deferred + 1); deferred
 void diagnostics_log(t_diagnostic_level, const char *, const char *, ...) {}
 const char *esp_err_to_name(int) { return "error"; }
 void esp_deep_sleep_start() { sleep_calls++; }
+esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_WAKEUP_TIMER; }
 int esp_light_sleep_start() { light_calls++; return light_result; }
 
 int main()
@@ -133,6 +138,9 @@ int main()
     now += 35000;
     network = false; power_update();
     assert(sleep_calls == 0);
+    net_needed = false; power_update();
+    assert(sleep_calls == 1);
+    sleep_calls = 0; net_needed = true;
     network = true;
     touch_ready = false; power_update();
     assert(sleep_calls == 0 && cancelled == 1);

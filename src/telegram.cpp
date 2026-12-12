@@ -31,7 +31,7 @@ typedef struct s_telegram_device_state
 } t_telegram_device_state;
 
 constexpr char animation_acknowledgement[] =
-	"Your sign of affection has been noticed";
+	"Ivanka si všimla tvého projevu";
 constexpr const char *affectionate_messages[] = {
 	"Myslím na tebe, lásko.",
 	"Posílám ti pusu do Říma.",
@@ -594,8 +594,7 @@ bool telegram_begin(void)
 	last_poll_at = millis() - lamp_config::telegram_poll_interval_ms;
 	poll_attempted = false;
 	now = esp_rtc_get_time_us();
-	if ((animation_dark_sleep_wakeup() || lamp_lit_deep_sleep_wakeup()) &&
-		next_poll_us != 0)
+	if (power_deep_sleep_wakeup() && next_poll_us != 0)
 	{
 		remaining_ms = 0;
 		if (next_poll_us > now)
@@ -759,7 +758,8 @@ uint64_t telegram_sleep_interval_us(void)
 			lamp_config::telegram_poll_interval_ms) * 1000);
 	now = esp_rtc_get_time_us();
 	if (now >= next_poll_us)
-		return (30'000'000);
+		return (static_cast<uint64_t>(
+			lamp_config::telegram_poll_interval_ms) * 1000);
 	return (next_poll_us - now);
 }
 

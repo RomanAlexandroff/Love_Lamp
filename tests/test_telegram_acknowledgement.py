@@ -227,6 +227,7 @@ bool dark_wakeup = false;
 bool lit_wakeup = false;
 bool animation_dark_sleep_wakeup() { return dark_wakeup; }
 bool lamp_lit_deep_sleep_wakeup() { return lit_wakeup; }
+bool power_deep_sleep_wakeup() { return dark_wakeup || lit_wakeup; }
 int battery = 1234;
 int battery_reads = 0;
 uint8_t brightness = 75;
@@ -283,8 +284,8 @@ int main()
     assert(acknowledgements == 1 && posts == 1);
     assert(telegram_prepare_sleep(false));
     telegram_cancel_sleep();
-    assert(last_body == "chat_id=123&text=Your%20sign%20of%20affection%20"
-                        "has%20been%20noticed");
+    assert(last_body == "chat_id=123&text=Ivanka%20si%20v%C5%A1imla%20"
+                        "tv%C3%A9ho%20projevu");
     now += 29999;
     worker_once();
     assert(posts == 1 && acknowledgements == 1);
@@ -409,12 +410,30 @@ int main()
     assert(telegram_network_needed());
     poll_attempted = true;
     assert(!telegram_prepare_sleep(true));
-    assert(telegram_sleep_interval_us() == 30000000);
-    updates = {};
-    try { telegram_worker(nullptr); } catch (const StopWorker &) {}
-    assert(next_poll_us > esp_rtc_get_time_us());
+    assert(telegram_sleep_interval_us() == 600000000);
+
+    // An overdue poll stays due during offline sleep, without a 30-second
+    // timer. Repeated wakes must still allow a poll as soon as Wi-Fi returns.
     dark_wakeup = false;
     lit_wakeup = true;
+    assert(pending_reply.isEmpty() && acknowledgements == 0);
+    for (int i = 0; i < 2; i++) {
+        telegram_update(false);
+        assert(telegram_prepare_sleep(false));
+        assert(telegram_sleep_interval_us() == 600000000);
+        telegram_cancel_sleep();
+        now += 600000;
+        assert(telegram_begin());
+        assert(telegram_network_needed());
+        telegram_update(false);
+        try { telegram_worker(nullptr); } catch (const StopWorker &) {}
+        assert(offset == 17);
+    }
+    updates = {{17, 123, "hello"}};
+    telegram_update(true);
+    try { telegram_worker(nullptr); } catch (const StopWorker &) {}
+    assert(offset == 18);
+    assert(next_poll_us > esp_rtc_get_time_us());
     next_poll_us = esp_rtc_get_time_us() + 200000000;
     assert(telegram_begin());
     assert(telegram_sleep_interval_us() == 200000000);

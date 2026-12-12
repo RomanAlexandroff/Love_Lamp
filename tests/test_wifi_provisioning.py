@@ -51,6 +51,8 @@ public:
 };
 uint32_t millis();
 void configTime(int, int, const char *, const char *);
+struct FakeEsp { void restart(); };
+extern FakeEsp ESP;
 constexpr uint8_t D0 = 1, D1 = 2, D4 = 5;
 """)
             (path / "hal" / "adc_types.h").write_text("""
@@ -100,10 +102,11 @@ extern FakeWiFi WiFi;
 #pragma once
 #include "Arduino.h"
 extern bool dns_ok;
+extern bool dns_running;
 class DNSServer {
 public:
-    bool start(int, const char *, int) { return dns_ok; }
-    void stop() {}
+    bool start(int, const char *, int) { dns_running = dns_ok; return dns_ok; }
+    void stop() { dns_running = false; }
     void processNextRequest() {}
 };
 """)
@@ -121,13 +124,14 @@ public:
     std::map<std::string, std::function<void()>> handlers;
     std::map<std::string, String> args;
     int status = 0;
+    bool running = false;
     String body;
     WebServer(int) {}
     void on(const char *route, int, std::function<void()> handler)
     { handlers[route] = handler; }
     void onNotFound(std::function<void()>) {}
-    void begin() {}
-    void stop() {}
+    void begin() { running = true; }
+    void stop() { running = false; }
     void handleClient() {}
     Client &client() { return current_client; }
     String arg(const char *key) { return args[key]; }
@@ -142,6 +146,9 @@ public:
 
 FakeWiFi WiFi;
 bool dns_ok = true;
+bool dns_running = false;
+FakeEsp ESP;
+int restarts = 0;
 uint32_t now = 0;
 bool credentials = false;
 bool save_ok = true;
@@ -167,6 +174,12 @@ bool power_network_frequency() { return frequency_ok; }
 void power_idle_frequency() {}
 uint8_t selected_animation = 0, preview_animation = 0;
 bool preview_active = false, animation_save_ok = true;
+void FakeEsp::restart()
+{
+    assert(!wifi_provisioning_is_active());
+    assert(!portal_server.running && !dns_running && !preview_active);
+    restarts++;
+}
 String saved_ssid, saved_password, saved_token, saved_chat;
 uint32_t millis() { return now; }
 void configTime(int, int, const char *, const char *) {}
@@ -225,6 +238,10 @@ int main()
     assert(portal_server.status == 403 && current_sensitivity == 100);
     portal_server.handlers["/animation-preview"]();
     assert(portal_server.status == 403 && !preview_active);
+    assert(portal_server.handlers.count("/reboot"));
+    portal_server.handlers["/reboot"]();
+    assert(portal_server.status == 403 && !portal_exit_requested);
+    assert(restarts == 0 && wifi_provisioning_is_active());
     assert(portal_server.handlers.count("/manual"));
     portal_server.handlers["/manual"]();
     assert(portal_server.status == 403);
@@ -234,6 +251,16 @@ int main()
     assert(portal_server.body.find("Uložit a ukončit") != std::string::npos);
     assert(portal_server.body.find("Zrušit") != std::string::npos);
     assert(portal_server.body.find("Pokročilé nastavení") != std::string::npos);
+    size_t reboot_button = portal_server.body.find(
+        "class='danger' form='reboot-form'>Reboot</button>");
+    assert(reboot_button != std::string::npos);
+    assert(reboot_button > portal_server.body.find("name='telegram_chat'"));
+    assert(portal_server.body.find("</details>", reboot_button) !=
+        std::string::npos);
+    assert(portal_server.body.find(
+        "id='reboot-form' method='post' action='/reboot'") != std::string::npos);
+    assert(portal_server.body.find(".danger{margin-top:20px;background:#c62828")
+        != std::string::npos);
     assert(portal_server.body.find("The Love Lamp. Developed by Roman Alexandrov")
         != std::string::npos);
     assert(portal_server.body.find("value='100'") != std::string::npos);
@@ -363,6 +390,21 @@ int main()
     now += 250;
     wifi_update();
     assert(!wifi_provisioning_is_active() && WiFi.associations == 1);
+    assert(wifi_start_provisioning());
+    portal_server.args["animation"] = "2";
+    portal_server.handlers["/animation-preview"]();
+    assert(preview_active);
+    int saves_before_reboot = saves;
+    portal_server.handlers["/reboot"]();
+    assert(portal_server.status == 200 && restarts == 0);
+    assert(wifi_provisioning_is_active() && saves == saves_before_reboot);
+    now += 249;
+    wifi_update();
+    assert(restarts == 0 && wifi_provisioning_is_active());
+    now++;
+    wifi_update();
+    assert(restarts == 1 && !wifi_provisioning_is_active());
+    assert(saves == saves_before_reboot && WiFi.associations == 1);
     WiFi.ap_ok = false;
     assert(!wifi_start_provisioning());
     assert(!wifi_provisioning_is_active());

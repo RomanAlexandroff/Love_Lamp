@@ -63,11 +63,15 @@ The first successful startup measures and saves the untouched touch baseline.
 Leave the touch surface untouched during this initial calibration. Later boots
 reuse that baseline; it is not automatically recalibrated.
 For touch troubleshooting, `touch_debug_logging` in `src/config.h` enables
-raw readings, the current baseline and threshold, and the detected state every
-250 ms while awake. Start the lamp without touching the electrode, then record
-several seconds
-untouched, during a five-second hold, and after release. These logs are not
-continuous during deep sleep.
+touch readings, the current baseline and threshold, and the detected state
+every 250 ms while awake. Start the lamp without touching the electrode, then record
+several seconds of readings untouched, during a five-second hold, and after
+release. These logs are not continuous during deep sleep. Touch wake is
+configured through the Arduino touch-sensor API for the ESP32-S3 deep-sleep
+controller. Each sleep attempt logs its requested threshold. A touch wake with
+an inactive reading logs the reading, baseline, and threshold. An awake touch
+activation logs its reading and delta from the saved baseline. The Arduino
+touch readings are smoothed, not raw sensor samples.
 
 On a `/status` request, battery monitoring takes five 12-bit ADC samples at
 100 ms intervals and 12 dB attenuation. It does not sample at other times.
@@ -85,8 +89,10 @@ waits for network work to finish, then sleeps with touch and timer wake enabled.
 At 100% brightness, normal lamp modes also use deep sleep, holding the LED
 outputs at their on/off levels. At lower brightness they use light sleep with
 PWM kept running. The timer schedules the next Telegram check approximately
-10 minutes after the last attempt. The firmware remains awake during an
-illuminated animation phase, touch gesture, feedback, or the setup portal.
+10 minutes after the last attempt. If a check is overdue but the network is
+unavailable, the next sleep timer is also 10 minutes; a touch can wake the lamp
+sooner. The firmware remains awake during an illuminated animation phase, touch
+gesture, feedback, or the setup portal.
 
 The firmware uses 160 MHz for networking and requests 10 MHz after Wi-Fi has
 stopped. The CPU does not run while asleep. Three independent switches in
@@ -104,13 +110,10 @@ After a dark-phase wake, Wi-Fi remains off until a poll or queued work is due,
 or the animation is cancelled. Lamp mode, animation state, configuration and
 touch baseline are retained in NVS.
 
-Touch wake reuses the saved untouched baseline. During a dark animation phase,
-a touch wake that has already been released is treated as a short touch; a
-false wake could therefore cancel the animation. In ordinary idle sleep, a
-touch released before the startup check can still be missed. In lit-mode deep
-sleep and in light sleep, an already-released touch wake is treated as a short
-touch; a false wake could therefore change the lamp mode. A detected deep-sleep
-wake touch's duration includes Arduino startup time, but not the entire
+Touch wake reuses the saved untouched baseline. A touch wake that has already
+been released is treated as a short touch in every sleep mode; a false wake
+could therefore cancel an animation or change the lamp mode. A detected
+deep-sleep wake touch's duration includes Arduino startup time, but not the entire
 ROM/bootloader wake time. Wake gestures are sampled before network work resumes,
 until release or the five-second provisioning threshold. If touch sampling is
 delayed, gesture classification uses the verified hold duration instead of
@@ -142,6 +145,9 @@ animations, and feedback. At 0%, even feedback flashes are dark. Enter only
 the credentials to change; blank fields retain their saved values. A saved
 Wi-Fi password cannot be cleared by leaving the field blank.
 
+The red **Reboot** button at the bottom of Advanced settings closes the setup
+portal and restarts the ESP32-S3. Unsaved settings are discarded.
+
 Under **Pokročilé nastavení**, select one of 12 light animations. **Přehrát**
 (Play) previews it until **Zastavit** (Stop), another preview, **Použít**
 (Apply), or leaving provisioning. **Použít** immediately saves the selection
@@ -171,7 +177,7 @@ place and do not add real credentials to the repository.
 After provisioning, a Telegram `message` from the configured chat starts the
 light cycle. A short touch cancels it; a long touch cancels it and attempts to
 send a randomly selected Czech affectionate reply. A short touch also queues
-"Your sign of affection has been noticed" for the configured Telegram chat.
+"Ivanka si všimla tvého projevu" for the configured Telegram chat.
 If offline, the confirmation is retained and retried when connectivity returns.
 The first illuminated phase lasts three minutes, followed by two minutes of
 darkness. Subsequent phases repeat one minute of light and two minutes of

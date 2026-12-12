@@ -27,6 +27,7 @@ uint32_t portal_started_at = 0;
 uint32_t portal_exit_requested_at = 0;
 bool portal_exit_requested = false;
 bool portal_reconnect = false;
+bool portal_reboot_requested = false;
 
 void wifi_handle_event(arduino_event_id_t event, arduino_event_info_t info);
 void wifi_start_association(void);
@@ -39,6 +40,7 @@ void wifi_handle_portal_root(void);
 void wifi_handle_portal_manual(void);
 void wifi_handle_portal_save(void);
 void wifi_handle_portal_cancel(void);
+void wifi_handle_portal_reboot(void);
 void wifi_handle_touch_preview(void);
 void wifi_handle_animation_preview(void);
 void wifi_handle_animation_stop(void);
@@ -74,6 +76,7 @@ const char portal_style[] =
 	".primary{width:100%;margin-top:22px;background:#e6456b;color:#fff;"
 	"font-weight:600}"
 	".secondary{background:#eceff6;color:#2b3040}"
+	".danger{margin-top:20px;background:#c62828;color:#fff}"
 	".row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}"
 	".small{margin:8px 0 0;font-size:.85rem;color:#6b7285}"
 	".cancel{width:100%;margin-top:10px;background:transparent;color:#6b7285}"
@@ -215,6 +218,7 @@ bool wifi_start_provisioning_portal(void)
 	portal_started_at = millis();
 	portal_exit_requested = false;
 	portal_reconnect = false;
+	portal_reboot_requested = false;
 	diagnostics_log(diagnostic_info,
 		"provisioning",
 		"Open setup portal started. SSID: %s",
@@ -334,6 +338,17 @@ void wifi_handle_portal_cancel(void)
 	animation_preview_stop();
 	portal_server.send(
 		200, "text/html; charset=utf-8", wifi_message_page("Zrušeno."));
+	portal_exit_requested = true;
+	portal_exit_requested_at = millis();
+}
+
+void wifi_handle_portal_reboot(void)
+{
+	if (!wifi_portal_request_allowed())
+		return;
+	portal_server.send(
+		200, "text/html; charset=utf-8", wifi_message_page("Restartování."));
+	portal_reboot_requested = true;
 	portal_exit_requested = true;
 	portal_exit_requested_at = millis();
 }
@@ -512,8 +527,11 @@ String wifi_provisioning_page(const String &status)
 			"type='password' autocomplete='off'>"
 			"<label for='telegram_chat'>ID chatu Telegramu</label>"
 			"<input id='telegram_chat' name='telegram_chat' type='text' "
-			"autocomplete='off'></details>"
+			"autocomplete='off'>"
+			"<button type='submit' class='danger' form='reboot-form'>"
+			"Reboot</button></details>"
 			"<button type='submit' class='primary'>Uložit a ukončit</button>"
+			"</form><form id='reboot-form' method='post' action='/reboot'>"
 			"</form><form method='post' action='/cancel'>"
 			"<button type='submit' class='cancel'>Zrušit</button></form>"
 			"<p class='footer'>The Love Lamp. Developed by Roman Alexandrov"
@@ -642,6 +660,8 @@ bool wifi_begin(void)
 		[]() { wifi_handle_animation_apply(); });
 	portal_server.on(
 		"/cancel", HTTP_POST, []() { wifi_handle_portal_cancel(); });
+	portal_server.on(
+		"/reboot", HTTP_POST, []() { wifi_handle_portal_reboot(); });
 	portal_server.onNotFound([]() { wifi_handle_portal_root(); });
 	light_sleep_network_deferred = lamp_lit_deep_sleep_wakeup() &&
 		!telegram_network_needed() && !ota_network_needed();
@@ -681,6 +701,13 @@ void wifi_update(void)
 							lamp_config::provisioning_timeout_ms))))
 		{
 			wifi_stop_provisioning_portal();
+			if (portal_reboot_requested)
+			{
+				diagnostics_log(
+					diagnostic_info, "provisioning", "Rebooting");
+				ESP.restart();
+				return;
+			}
 			if (portal_reconnect)
 			{
 				next_association_attempt_at = millis();

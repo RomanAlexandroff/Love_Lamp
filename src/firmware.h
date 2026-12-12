@@ -146,6 +146,7 @@ void ota_prepare_dark_sleep(void);
 bool ota_network_needed(void);
 
 void power_update(void);
+bool power_deep_sleep_wakeup(void);
 void power_handle_brownout(void);
 bool power_network_frequency(void);
 void power_idle_frequency(void);
