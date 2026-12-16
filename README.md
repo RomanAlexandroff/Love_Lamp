@@ -187,10 +187,12 @@ on the warm and cold GPIOs;
 all output is scaled by the saved brightness. PWM and touch behavior must be
 checked on the actual lamp.
 
-`/demo` starts the selected animation continuously after the next Telegram
-poll detects it. The usual message-cycle dark phases and 12-hour limit do not
-apply, but darkness built into an animation still does, as does saved
-brightness. The lamp closes setup, stops Wi-Fi and clock synchronization,
+When a Telegram poll detects `/demo`, the lamp confirms it in the chat before
+starting the selected animation continuously. The confirmation is best-effort:
+a send failure is logged and the demo still starts. The usual message-cycle
+dark phases and 12-hour limit do not apply, but darkness built into an
+animation still does, as does saved brightness. The lamp closes setup, stops
+Wi-Fi and clock synchronization,
 and suspends Telegram and OTA work before the demo starts. An in-progress OTA
 download is interrupted and deferred; if an update has already entered its
 final commit, it may finish and reboot before the command can be processed.

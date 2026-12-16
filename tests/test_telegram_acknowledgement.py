@@ -119,13 +119,15 @@ extern int http_status;
 extern int posts;
 extern bool post_fails;
 extern String last_body;
+void observe_post(const String &body);
 struct HTTPClient {
     bool begin(WiFiClientSecure &, const String &) { return true; }
     void setTimeout(int) {}
     int GET() { return http_status; }
     void addHeader(const char *, const char *) {}
     int POST(const String &body) {
-        posts++; last_body = body; return post_fails ? 500 : http_status;
+        posts++; last_body = body; observe_post(body);
+        return post_fails ? 500 : http_status;
     }
     String getString() { return "{}"; }
     void end() {}
@@ -258,6 +260,16 @@ bool animation_is_active() { return animated; }
 bool animation_is_illuminated() { return illuminated; }
 bool animation_feedback_is_active() { return feedback; }
 bool ota_demo_ok = true, ota_demo_pending = false;
+bool check_demo_confirmation = false;
+int demo_confirmations = 0;
+void observe_post(const String &body)
+{
+    if (!check_demo_confirmation) return;
+    assert(body == "chat_id=123&text=Demo%20command%20received."
+                   "%20Starting%20demo%20mode.");
+    assert(ota_demo_pending && !telegram_demo_requested() && offset == 17);
+    demo_confirmations++;
+}
 bool ota_request_demo()
 { if (!ota_demo_ok) return false; ota_demo_pending = true; return true; }
 void ota_demo_finished() { ota_demo_pending = false; }
@@ -357,8 +369,10 @@ int main()
     assert(uxQueueMessagesWaiting(incoming_queue) == 1);
 
     updates = {{15, 999, "/demo"}};
+    int posts_before_demo = posts;
     assert(telegram_poll_updates(false));
-    assert(!telegram_demo_requested() && !ota_demo_pending && offset == 16);
+    assert(!telegram_demo_requested() && !ota_demo_pending && offset == 16 &&
+        posts == posts_before_demo);
     updates = {{16, 123, "/demo"}, {17, 123, "after demo"}};
     ota_demo_ok = false;
     assert(telegram_poll_updates(false));
@@ -366,13 +380,25 @@ int main()
     ota_demo_ok = true;
     fail_offset = true;
     assert(!telegram_poll_updates(false));
-    assert(!telegram_demo_requested() && !ota_demo_pending && offset == 16);
+    assert(!telegram_demo_requested() && !ota_demo_pending && offset == 16 &&
+        posts == posts_before_demo);
     fail_offset = false;
+    check_demo_confirmation = true;
+    post_fails = true;
+    assert(telegram_poll_updates(false));
+    assert(telegram_demo_requested() && ota_demo_pending && offset == 17);
+    assert(demo_confirmations == 1);
+    telegram_demo_finished();
+    ota_demo_finished();
+    offset = 16;
+    post_fails = false;
     updates = {{16, 123, "/demo"},
                {17, 123, "after demo"}};
     assert(telegram_poll_updates(false));
     assert(telegram_demo_requested() && ota_demo_pending && offset == 17);
+    assert(demo_confirmations == 2);
     assert(uxQueueMessagesWaiting(incoming_queue) == 1);
+    check_demo_confirmation = false;
     telegram_demo_finished();
     ota_demo_finished();
     offset = 15;

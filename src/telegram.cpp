@@ -395,6 +395,8 @@ bool telegram_poll_updates(bool discard_pending)
 						"Could not save demo command offset");
 					return (false);
 				}
+				telegram_send_status(
+					"Demo command received. Starting demo mode.");
 				demo_requested.store(true);
 				break;
 			}
