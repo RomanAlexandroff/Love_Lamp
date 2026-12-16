@@ -10,10 +10,10 @@
   "devices": {
     "xiao-esp32s3": {
       "enabled": true,
-      "version": "0.1.10",
-      "url": "https://github.com/RomanAlexandroff/Love_Lamp/releases/download/v0.1.10/firmware_xiao-esp32s3_v0.1.10.bin",
-      "size": 1214640,
-      "sha256": "ec49b95ea13ac97adf8c5ffe985bd8257cab84e2bb7c066bad69b7cc8350631f"
+      "version": "0.1.11",
+      "url": "https://github.com/RomanAlexandroff/Love_Lamp/releases/download/v0.1.11/firmware_xiao-esp32s3_v0.1.11.bin",
+      "size": 1210336,
+      "sha256": "db0d230c03bdbd4f560e97b11d49df4894d528fa242b1bee6c3b0a1ad0300661"
     }
   }
 }
