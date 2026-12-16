@@ -11,7 +11,6 @@ class TelegramAcknowledgementTests(unittest.TestCase):
     def test_worker_sends_and_retries_acknowledgements(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
-            (path / "hal").mkdir()
             (path / "freertos").mkdir()
             for name in ("telegram.cpp", "config.h", "firmware.h"):
                 (path / name).write_text((ROOT / "src" / name).read_text())
@@ -36,10 +35,6 @@ inline void delay(uint32_t) {}
 extern int restarts;
 struct FakeEsp { void restart() { ++restarts; } };
 inline FakeEsp ESP;
-""")
-            (path / "hal" / "adc_types.h").write_text("""
-#pragma once
-enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
 """)
             (path / "ArduinoJson.h").write_text("""
 #pragma once
@@ -189,6 +184,7 @@ inline void vQueueDelete(Queue *q) { delete q; }
 #include "FreeRTOS.h"
 using SemaphoreHandle_t = int *;
 inline SemaphoreHandle_t xSemaphoreCreateMutex() { return new int(0); }
+inline SemaphoreHandle_t xSemaphoreCreateBinary() { return new int(0); }
 inline int xSemaphoreTake(SemaphoreHandle_t, int) { return pdTRUE; }
 inline int xSemaphoreGive(SemaphoreHandle_t) { return pdTRUE; }
 inline void vSemaphoreDelete(SemaphoreHandle_t value) { delete value; }
@@ -219,17 +215,16 @@ String last_body;
 uint32_t now = 100;
 uint32_t acknowledgements = 0;
 bool fail_persistence = false;
+bool fail_offset = false;
 int errors = 0;
 t_lamp_mode mode = lamp_mode_off;
-bool animated = false, feedback = false, battery_valid = true;
+bool animated = false, feedback = false;
 bool illuminated = true;
 bool dark_wakeup = false;
 bool lit_wakeup = false;
 bool animation_dark_sleep_wakeup() { return dark_wakeup; }
 bool lamp_lit_deep_sleep_wakeup() { return lit_wakeup; }
 bool power_deep_sleep_wakeup() { return dark_wakeup || lit_wakeup; }
-int battery = 1234;
-int battery_reads = 0;
 uint8_t brightness = 75;
 uint32_t offset = 0;
 String pending_reply;
@@ -245,7 +240,8 @@ String settings_telegram_chat_id() { return "123"; }
 bool settings_telegram_updates_initialized() { return true; }
 void settings_set_telegram_updates_initialized(bool) {}
 uint32_t settings_last_telegram_update_id() { return offset; }
-void settings_set_last_telegram_update_id(uint32_t value) { offset = value; }
+void settings_set_last_telegram_update_id(uint32_t value)
+{ if (!fail_offset) offset = value; }
 String settings_pending_reply() { return pending_reply; }
 bool settings_append_pending_reply(const char *text)
 { if (fail_persistence) return false; pending_reply = text; return true; }
@@ -261,10 +257,10 @@ uint8_t lamp_get_brightness() { return brightness; }
 bool animation_is_active() { return animated; }
 bool animation_is_illuminated() { return illuminated; }
 bool animation_feedback_is_active() { return feedback; }
-bool battery_get_raw(int *value)
-{ battery_reads++; if (!battery_valid) return false;
-  *value = battery; return true; }
-
+bool ota_demo_ok = true, ota_demo_pending = false;
+bool ota_request_demo()
+{ if (!ota_demo_ok) return false; ota_demo_pending = true; return true; }
+void ota_demo_finished() { ota_demo_pending = false; }
 void worker_once()
 {
     last_poll_at = now;
@@ -322,9 +318,7 @@ int main()
     assert(posts == posts_before_reply + 2 && pending_reply.isEmpty());
 
     updates = {{10, 123, "/status"}};
-    assert(battery_reads == 0);
     assert(telegram_poll_updates(false));
-    assert(battery_reads == 1);
     assert(offset == 11);
     assert(last_body.find(String("chat_id=123&text=Firmware%3A%20") +
         lamp_config::firmware_version) == 0);
@@ -332,8 +326,7 @@ int main()
         != String::npos);
     assert(last_body.find("Wi-Fi%20SSID%3A%20Home%20Wi-Fi") != String::npos);
     assert(last_body.find("Wi-Fi%20signal%3A%20-57%20dBm") != String::npos);
-    assert(last_body.find("Battery%3A%201234%20%28raw%2012-bit%20ADC%29")
-        != String::npos);
+    assert(last_body.find("Battery%3A") == String::npos);
     assert(last_body.find("Lights%3A%20off") != String::npos);
     assert(last_body.find("Brightness%3A%2075%25") != String::npos);
     assert(uxQueueMessagesWaiting(incoming_queue) == 0);
@@ -347,11 +340,9 @@ int main()
         assert(last_body.find(String("Lights%3A%20") + labels[i]) != String::npos);
     }
     animated = true;
-    battery_valid = false;
     telegram_update(true);
     assert(telegram_send_device_status());
     assert(last_body.find("Lights%3A%20running%20the%20animation") != String::npos);
-    assert(last_body.find("Battery%3A%20unavailable") != String::npos);
     clock_now = 0;
     assert(telegram_send_device_status());
     assert(last_body.find("System%20time%3A%20unavailable") != String::npos);
@@ -360,12 +351,31 @@ int main()
     updates = {{11, 999, "/status"}, {12, 123, "/unknown"},
                {13, 123, "/ota"}, {14, 123, "hello"}};
     int previous_posts = posts;
-    int previous_reads = battery_reads;
     assert(telegram_poll_updates(false));
-    assert(battery_reads == previous_reads);
     assert(offset == 15 && posts == previous_posts + 1);
     assert(uxQueueMessagesWaiting(ota_queue) == 1);
     assert(uxQueueMessagesWaiting(incoming_queue) == 1);
+
+    updates = {{15, 999, "/demo"}};
+    assert(telegram_poll_updates(false));
+    assert(!telegram_demo_requested() && !ota_demo_pending && offset == 16);
+    updates = {{16, 123, "/demo"}, {17, 123, "after demo"}};
+    ota_demo_ok = false;
+    assert(telegram_poll_updates(false));
+    assert(!telegram_demo_requested() && offset == 16);
+    ota_demo_ok = true;
+    fail_offset = true;
+    assert(!telegram_poll_updates(false));
+    assert(!telegram_demo_requested() && !ota_demo_pending && offset == 16);
+    fail_offset = false;
+    updates = {{16, 123, "/demo"},
+               {17, 123, "after demo"}};
+    assert(telegram_poll_updates(false));
+    assert(telegram_demo_requested() && ota_demo_pending && offset == 17);
+    assert(uxQueueMessagesWaiting(incoming_queue) == 1);
+    telegram_demo_finished();
+    ota_demo_finished();
+    offset = 15;
 
     updates = {{40, 999, "/reboot"}};
     assert(telegram_poll_updates(false));

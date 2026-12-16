@@ -11,7 +11,6 @@ class PowerSleepTests(unittest.TestCase):
     def test_sleep_gates_and_wake_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
-            (path / "hal").mkdir()
             for name in ("power.cpp", "config.h", "firmware.h"):
                 (path / name).write_text((ROOT / "src" / name).read_text())
             (path / "Arduino.h").write_text("""
@@ -23,10 +22,6 @@ extern SerialType Serial;
 uint32_t millis();
 bool setCpuFrequencyMhz(uint32_t);
 constexpr uint8_t D0 = 1, D1 = 2, D4 = 5;
-""")
-            (path / "hal" / "adc_types.h").write_text("""
-#pragma once
-enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
 """)
             (path / "esp_sleep.h").write_text("""
 #pragma once

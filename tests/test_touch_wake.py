@@ -11,7 +11,6 @@ class TouchWakeTests(unittest.TestCase):
     def test_wake_gestures_and_threshold(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
-            (path / "hal").mkdir()
             for name in ("touch.cpp", "config.h", "firmware.h"):
                 (path / name).write_text((ROOT / "src" / name).read_text())
             (path / "Arduino.h").write_text("""
@@ -25,10 +24,6 @@ constexpr uint8_t D0 = 1, D1 = 2, D4 = 5;
 uint32_t millis();
 void delay(uint32_t);
 int digitalPinToTouchChannel(uint8_t);
-""")
-            (path / "hal" / "adc_types.h").write_text("""
-#pragma once
-enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
 """)
             (path / "esp_sleep.h").write_text("""
 #pragma once

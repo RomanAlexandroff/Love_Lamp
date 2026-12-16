@@ -1,9 +1,14 @@
+/**
+ * @file
+ * @brief Makes light patterns, previews, and touch feedback.
+ */
 #include "firmware.h"
 #include <esp_rtc_time.h>
 #include <esp_sleep.h>
 #include <time.h>
 #include "config.h"
 
+/** @brief Tracks a message animation and when it started. */
 typedef struct s_animation_state
 {
 	bool active;
@@ -15,6 +20,8 @@ typedef struct s_animation_state
 } t_animation_state;
 
 static t_animation_state g_animation = {};
+static bool g_demo_active = false;
+// These values survive deep sleep and help the light cycle keep its place.
 RTC_DATA_ATTR static uint64_t g_sleep_saved_at_us = 0;
 RTC_DATA_ATTR static uint32_t g_sleep_elapsed_ms = 0;
 RTC_DATA_ATTR static bool g_sleep_cycle_saved = false;
@@ -41,6 +48,7 @@ static bool g_preview_active = false;
 static uint32_t g_pattern_started_at = 0;
 static uint32_t g_preview_started_at = 0;
 
+/** @brief Stores a repeating pattern's name, time, and light levels. */
 typedef struct s_light_pattern
 {
 	const char *name;
@@ -68,6 +76,7 @@ static const t_light_pattern g_patterns[] = {
 	{"Ohňostroj!", fireworks_duration_ms, {0}, {0}}
 };
 
+/** @brief Stores one point in the fireworks light pattern. */
 typedef struct s_light_frame
 {
 	uint8_t tick;
@@ -92,6 +101,7 @@ static_assert(sizeof(g_patterns) / sizeof(g_patterns[0]) ==
 static_assert(g_fireworks[sizeof(g_fireworks) / sizeof(g_fireworks[0]) - 1].tick *
 	fireworks_tick_ms == fireworks_duration_ms, "Fireworks duration mismatch");
 
+/** @brief Pick the next heartbeat color and how slowly to fade to it. */
 static void animation_choose_color(void)
 {
 	uint32_t warmth;
@@ -106,6 +116,7 @@ static void animation_choose_color(void)
 	g_color_running = true;
 }
 
+/** @brief Find a value partway between two light levels. */
 static uint8_t animation_interpolate(
 	uint8_t from, uint8_t to, uint32_t elapsed, uint32_t duration)
 {
@@ -117,6 +128,7 @@ static uint8_t animation_interpolate(
 			static_cast<int32_t>(duration)));
 }
 
+/** @brief Find the warm and cold levels for the fireworks pattern. */
 static void animation_fireworks_levels(
 	uint32_t started_at, uint8_t *warm, uint8_t *cold)
 {
@@ -142,6 +154,7 @@ static void animation_fireworks_levels(
 		phase - start, duration);
 }
 
+/** @brief Find the brightness of the current heartbeat pulse. */
 static uint8_t animation_heartbeat_level(void)
 {
 	uint32_t phase;
@@ -158,6 +171,7 @@ static uint8_t animation_heartbeat_level(void)
 	return (0);
 }
 
+/** @brief Mix heartbeat pulses with slowly changing warm and cold colors. */
 static void animation_heartbeat_levels(
 	bool illuminated, uint8_t *warm, uint8_t *cold)
 {
@@ -199,6 +213,7 @@ static void animation_heartbeat_levels(
 	*cold = g_color_cold * heartbeat / 255;
 }
 
+/** @brief Find the current light levels for a selected pattern. */
 static void animation_pattern_levels(
 	uint8_t index, uint32_t started_at, uint8_t *warm, uint8_t *cold)
 {
@@ -214,6 +229,7 @@ static void animation_pattern_levels(
 		return;
 	}
 	pattern = &g_patterns[index];
+	// Fade between five light levels, then wrap back to the first one.
 	phase = ((millis() - started_at) % pattern->duration_ms) * 5;
 	segment = phase / pattern->duration_ms;
 	next = (segment + 1) % 5;
@@ -224,6 +240,7 @@ static void animation_pattern_levels(
 		elapsed, pattern->duration_ms);
 }
 
+/** @brief Decide whether the message animation should be lit or dark. */
 static void animation_update_from_elapsed_time(uint32_t elapsed_ms)
 {
 	uint32_t period;
@@ -242,6 +259,7 @@ static void animation_update_from_elapsed_time(uint32_t elapsed_ms)
 		position >= lamp_config::communication_off_duration_ms;
 }
 
+/** @brief Load the selected pattern and restore any saved message cycle. */
 void animation_begin(void)
 {
 	esp_sleep_wakeup_cause_t wakeup;
@@ -252,6 +270,7 @@ void animation_begin(void)
 	g_color_warm = 0;
 	g_color_cold = 0;
 	g_preview_active = false;
+	g_demo_active = false;
 	g_selected_animation = settings_animation();
 	g_pattern_started_at = millis();
 	g_animation.active = settings_communication_active();
@@ -273,10 +292,12 @@ void animation_begin(void)
 		animation_update();
 }
 
+/** @brief Start a new message animation and save its start time. */
 void animation_start(void)
 {
 	time_t now;
 
+	g_demo_active = false;
 	g_animation.active = true;
 	g_sleep_cycle_saved = false;
 	g_rtc_timing = false;
@@ -296,9 +317,24 @@ void animation_start(void)
 	settings_set_communication_cycle(true, g_animation.cycle_started_at_epoch);
 }
 
+void animation_start_demo(void)
+{
+	animation_cancel();
+	g_preview_active = false;
+	g_feedback_active = false;
+	g_provisioning_feedback_active = false;
+	g_color_running = false;
+	g_color_warm = 0;
+	g_color_cold = 0;
+	g_pattern_started_at = millis();
+	g_demo_active = true;
+}
+
+/** @brief Stop the message animation and forget its saved cycle. */
 void animation_cancel(void)
 {
 	g_animation.active = false;
+	g_demo_active = false;
 	g_sleep_cycle_saved = false;
 	g_rtc_timing = false;
 	g_animation.illuminated = false;
@@ -308,6 +344,7 @@ void animation_cancel(void)
 	settings_set_communication_cycle(false, 0);
 }
 
+/** @brief Update feedback and message timing, even after sleep or restart. */
 void animation_update(void)
 {
 	time_t now;
@@ -321,6 +358,7 @@ void animation_update(void)
 		g_feedback_active = false;
 	if (!g_animation.active)
 		return;
+	// Use the sleep clock when the usual running clock has restarted.
 	if (g_rtc_timing)
 	{
 		elapsed_seconds =
@@ -385,21 +423,30 @@ void animation_update(void)
 	animation_update_from_elapsed_time(elapsed_ms);
 }
 
+/** @brief Say whether a message animation is running. */
 bool animation_is_active(void)
 {
-	return (g_animation.active);
+	return (g_animation.active || g_demo_active);
 }
 
+/** @brief Say whether the message animation is in its lit phase. */
 bool animation_is_illuminated(void)
 {
-	return (g_animation.active && g_animation.illuminated);
+	return (g_demo_active || (g_animation.active && g_animation.illuminated));
 }
 
+bool animation_demo_is_active(void)
+{
+	return (g_demo_active);
+}
+
+/** @brief Say whether this boot woke from an animation's dark sleep. */
 bool animation_dark_sleep_wakeup(void)
 {
 	return (g_dark_sleep_wakeup);
 }
 
+/** @brief Return the time left in the dark phase, or zero if it is lit. */
 uint32_t animation_dark_sleep_remaining_ms(void)
 {
 	uint32_t period;
@@ -417,6 +464,7 @@ uint32_t animation_dark_sleep_remaining_ms(void)
 	return (period);
 }
 
+/** @brief Save the cycle's timing so it can continue after deep sleep. */
 void animation_prepare_dark_sleep(void)
 {
 	g_sleep_elapsed_ms = g_animation_elapsed_ms;
@@ -424,6 +472,7 @@ void animation_prepare_dark_sleep(void)
 	g_sleep_cycle_saved = true;
 }
 
+/** @brief Start the warm pulses that confirm a long touch. */
 void animation_start_touch_feedback(void)
 {
 	g_feedback_started_at = millis();
@@ -433,17 +482,23 @@ void animation_start_touch_feedback(void)
 	g_color_cold = 0;
 }
 
+/** @brief Start the cold flashes that confirm the setup portal opened. */
 void animation_start_provisioning_feedback(void)
 {
 	g_provisioning_feedback_started_at = millis();
 	g_provisioning_feedback_active = true;
 }
 
+/** @brief Say whether touch or setup feedback is still playing. */
 bool animation_feedback_is_active(void)
 {
 	return (g_feedback_active || g_provisioning_feedback_active);
 }
 
+/**
+ * @brief Give the current animation's light levels to the caller.
+ * @return True if an animation or feedback should replace normal lighting.
+ */
 bool animation_get_levels(uint8_t *warm, uint8_t *cold)
 {
 	uint32_t phase;
@@ -475,7 +530,7 @@ bool animation_get_levels(uint8_t *warm, uint8_t *cold)
 				g_preview_animation, g_preview_started_at, warm, cold);
 		return (true);
 	}
-	if (!g_animation.active)
+	if (!animation_is_active())
 		return (false);
 	if (g_selected_animation == 0)
 		animation_heartbeat_levels(animation_is_illuminated(), warm, cold);
@@ -490,11 +545,13 @@ bool animation_get_levels(uint8_t *warm, uint8_t *cold)
 	return (true);
 }
 
+/** @brief Return the number of patterns available in setup. */
 uint8_t animation_count(void)
 {
 	return (lamp_config::animation_count);
 }
 
+/** @brief Return a pattern's name, or null if its number is not valid. */
 const char *animation_name(uint8_t animation)
 {
 	if (animation >= lamp_config::animation_count)
@@ -502,6 +559,7 @@ const char *animation_name(uint8_t animation)
 	return (g_patterns[animation].name);
 }
 
+/** @brief Start a temporary preview without saving the selection. */
 bool animation_preview_start(uint8_t animation)
 {
 	if (animation >= lamp_config::animation_count)
@@ -513,17 +571,20 @@ bool animation_preview_start(uint8_t animation)
 	return (true);
 }
 
+/** @brief Stop the temporary pattern preview. */
 void animation_preview_stop(void)
 {
 	g_preview_active = false;
 	g_color_running = false;
 }
 
+/** @brief Say whether a temporary preview is playing. */
 bool animation_preview_is_active(void)
 {
 	return (g_preview_active);
 }
 
+/** @brief Save the pattern to use for future message animations. */
 bool animation_select(uint8_t animation)
 {
 	animation_preview_stop();

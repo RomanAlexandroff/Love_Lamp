@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+## @file
+# @brief Builds a release and updates the list used for wireless updates.
 """Build a lamp release and prepare its OTA manifest entry."""
 
 import hashlib
@@ -18,10 +20,12 @@ CONFIG = ROOT / "src" / "config.h"
 BUILD = ROOT / "build" / "firmware-release"
 
 
+## @brief Stop the release with an error message.
 def fail(message):
     raise SystemExit(f"ERROR: {message}")
 
 
+## @brief Run a command in the project folder and optionally return its output.
 def command(*args, capture=False):
     result = subprocess.run(
         args, cwd=ROOT, check=True, text=True, capture_output=capture
@@ -29,6 +33,7 @@ def command(*args, capture=False):
     return result.stdout.strip() if capture else ""
 
 
+## @brief Read a named text setting from the firmware configuration.
 def source_value(name):
     text = CONFIG.read_text(encoding="utf-8")
     match = re.search(
@@ -41,12 +46,14 @@ def source_value(name):
     return match.group(1)
 
 
+## @brief Check a version like 1.2.3 and return its three numbers.
 def version_parts(version):
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         fail(f"Invalid firmware version: {version}")
     return tuple(int(part) for part in version.split("."))
 
 
+## @brief Find the GitHub owner and repository in a supported remote URL.
 def origin_repository(url):
     match = re.fullmatch(
         r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
@@ -58,11 +65,13 @@ def origin_repository(url):
     return match.group(1)
 
 
+## @brief Read a JSON file.
 def load_json(path):
     with path.open(encoding="utf-8") as file:
         return json.load(file)
 
 
+## @brief Check that release details have the expected names and values.
 def validate_info(info, release_tag):
     device = info.get("DEVICE_NAME")
     version = info.get("SOFTWARE_VERSION")
@@ -85,6 +94,7 @@ def validate_info(info, release_tag):
         fail("Invalid firmware size in release metadata")
 
 
+## @brief Check the firmware file, then enable it in the update list.
 def publish_manifest(info_path, release_tag):
     info = load_json(info_path)
     validate_info(info, release_tag)
@@ -114,6 +124,7 @@ def publish_manifest(info_path, release_tag):
     print(f"Updated and enabled {MANIFEST}.")
 
 
+## @brief List files that Git sees as changed or untracked.
 def changed_paths():
     lines = subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=all"],
@@ -121,6 +132,7 @@ def changed_paths():
     return [line[3:].split(" -> ")[-1].strip('"') for line in lines]
 
 
+## @brief Check, build, and publish a release after asking for confirmation.
 def release():
     if command("git", "branch", "--show-current", capture=True) != "main":
         fail("Release from the main branch")
@@ -201,6 +213,7 @@ def release():
     print(f"Release {tag} published and enabled. Send /ota to the lamp.")
 
 
+## @brief Choose the release or manifest action from the command line.
 def main():
     if len(sys.argv) == 2 and sys.argv[1] == "release":
         release()

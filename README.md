@@ -73,16 +73,9 @@ an inactive reading logs the reading, baseline, and threshold. An awake touch
 activation logs its reading and delta from the saved baseline. The Arduino
 touch readings are smoothed, not raw sensor samples.
 
-On a `/status` request, battery monitoring takes five 12-bit ADC samples at
-100 ms intervals and 12 dB attenuation. It does not sample at other times.
-ADC1 channel 5 is XIAO D5 (GPIO6);
-its averaged raw count is not millivolts or a percentage, and must be
-calibrated for the sensing circuit. Battery readings do not gate provisioning.
-ADC failures are logged and reported as unavailable in the status reply.
-The XIAO ESP32-S3 BAT pad is not internally connected to this ADC.
-An unconnected D5 can float and produce a misleading reading; a 4.2 V battery
-must not be connected directly to a GPIO. The XIAO's onboard charger must not
-be used in parallel with the lamp's existing charger.
+The firmware does not measure battery voltage. A 4.2 V battery must not be
+connected directly to a GPIO. The XIAO's onboard charger must not be used in
+parallel with the lamp's existing charger.
 
 When the lamp is off and the communication animation is inactive, the firmware
 waits for network work to finish, then sleeps with touch and timer wake enabled.
@@ -136,8 +129,7 @@ The **Uživatelská příručka** link opens the Czech user manual on a separate
 page, with a link back to the settings.
 Select **Uložit a ukončit** (Save and exit) or **Zrušit** (Cancel) to close it. It also
 closes if no device connects within two minutes, or when the connected device
-disconnects. Provisioning never starts automatically and does not depend on
-the battery reading.
+disconnects. Provisioning never starts automatically.
 
 The brightness slider and credential fields share one save button. The
 brightness defaults to 100% and scales all lamp modes, communication
@@ -195,6 +187,25 @@ on the warm and cold GPIOs;
 all output is scaled by the saved brightness. PWM and touch behavior must be
 checked on the actual lamp.
 
+`/demo` starts the selected animation continuously after the next Telegram
+poll detects it. The usual message-cycle dark phases and 12-hour limit do not
+apply, but darkness built into an animation still does, as does saved
+brightness. The lamp closes setup, stops Wi-Fi and clock synchronization,
+and suspends Telegram and OTA work before the demo starts. An in-progress OTA
+download is interrupted and deferred; if an update has already entered its
+final commit, it may finish and reboot before the command can be processed.
+Pending messages and update requests remain queued. Touching the sensor stops
+the demo and restores the previous lamp mode without sending a touch reply or
+opening setup; networking then resumes. The demo also ends on any reset.
+
+While running the demo, the CPU uses the configured idle frequency and the
+network worker is suspended. The CPU stays awake to update the animation and
+sample touch; light sleep is not enabled for this dynamic mode without hardware
+validation. Battery life, touch responsiveness, and animation smoothness must
+be measured on the lamp. The existing brownout protection still applies.
+Polling can take up to 10 minutes, and Telegram is not polled during a normal
+message animation's dark phases.
+
 `/ota` queues an immediate
 update check, deferred until the communication animation is inactive. OTA
 checks report their status to the configured Telegram chat on a best-effort
@@ -209,10 +220,8 @@ timeouts do not block touch sampling or animation timing in the Arduino loop.
 replies "Rebooting.", and restarts the ESP32-S3 through `ESP.restart()`, a full
 software reset that boots the firmware from the start.
 `/status` replies in the configured chat with the firmware version, UTC system
-time, connected Wi-Fi SSID and signal strength in dBm, raw battery ADC average,
-light state, and saved brightness percentage. A battery reading is unavailable
-until a valid
-average exists. Commands beginning with `/` do not start a light animation.
+time, connected Wi-Fi SSID and signal strength in dBm, light state, and saved
+brightness percentage. Other unrecognized commands are ignored.
 The active-cycle flag and synchronized start time are stored in NVS so the
 12-hour limit and current animation phase can be restored after a reboot. If
 the clock cannot be synchronized after a reboot, the cycle runs from the boot
@@ -270,7 +279,6 @@ reviewed before implementation. Reuse/adaptation map:
 | `src/telegram_bot.cpp` | `src/telegram.cpp`: chat filtering, update offsets, queued replies, and worker-task networking. |
 | `src/utils.cpp` | `src/wifi.cpp`: station association management, persisted association-failure count, and provisioning portal. |
 | `src/file_system.cpp` | `src/settings.cpp`: lamp-specific NVS configuration and runtime-state persistence, instead of sign-specific filesystem settings. |
-| `src/battery_management.cpp` | `src/battery.cpp`: five averaged ADC1 samples, adapted to the ESP32-S3 oneshot driver and a separate ADC channel. The raw threshold must be calibrated for the sensing circuit. |
 | `src/watchdog.cpp` | Not copied: board/core watchdog behavior still requires on-device validation. Network work is isolated from the main loop, but no project-specific watchdog policy is enabled yet. |
 
 The sign's GPIOs, ADC scale, device settings, UI, credentials, and

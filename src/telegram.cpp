@@ -1,3 +1,7 @@
+/**
+ * @file
+ * @brief Exchanges messages and commands with the allowed Telegram chat.
+ */
 #include "firmware.h"
 
 #include <ArduinoJson.h>
@@ -96,9 +100,11 @@ QueueHandle_t reply_queue = nullptr;
 QueueHandle_t ota_queue = nullptr;
 QueueHandle_t device_state_queue = nullptr;
 SemaphoreHandle_t worker_mutex = nullptr;
+SemaphoreHandle_t demo_resume = nullptr;
 RTC_DATA_ATTR uint64_t next_poll_us = 0;
 volatile bool wifi_ready = false;
 std::atomic<bool> poll_allowed(false);
+std::atomic<bool> demo_requested(false);
 bool poll_attempted = false;
 bool telegram_initialized = false;
 uint32_t last_poll_at = 0;
@@ -116,6 +122,7 @@ bool telegram_make_request(
 String telegram_encode_url(const String &value);
 bool telegram_send_device_status(void);
 
+/** @brief Send queued messages and check for updates off the main loop. */
 void telegram_worker(void *context)
 {
 	uint8_t request;
@@ -125,12 +132,19 @@ void telegram_worker(void *context)
 	while (true)
 	{
 		xSemaphoreTake(worker_mutex, portMAX_DELAY);
+		if (demo_requested.load())
+		{
+			xSemaphoreGive(worker_mutex);
+			xSemaphoreTake(demo_resume, portMAX_DELAY);
+			continue;
+		}
 		if (!telegram_initialized && settings_has_telegram_credentials())
 			telegram_initialized = true;
 		while (xQueueReceive(reply_queue, &request, 0) == pdTRUE)
 			telegram_handle_reply_request(request);
 		if (wifi_ready && telegram_initialized)
 		{
+			// Failed sends wait 30 seconds; successful sends can continue.
 			if (settings_pending_acknowledgements() > 0 &&
 				static_cast<int32_t>(
 					millis() - next_acknowledgement_attempt_at) >= 0)
@@ -181,6 +195,7 @@ void telegram_worker(void *context)
 	}
 }
 
+/** @brief Save a requested reply so it can be sent now or later. */
 void telegram_handle_reply_request(uint8_t request)
 {
 	if (request == reply_request_acknowledgement)
@@ -203,6 +218,7 @@ void telegram_handle_reply_request(uint8_t request)
 		next_reply_attempt_at = millis();
 }
 
+/** @brief Send one saved acknowledgement and remove it after success. */
 bool telegram_send_pending_acknowledgement(void)
 {
 	if (!telegram_send_status(animation_acknowledgement))
@@ -219,6 +235,7 @@ bool telegram_send_pending_acknowledgement(void)
 	return (true);
 }
 
+/** @brief Pick a friendly message and save it for sending. */
 bool telegram_enqueue_affectionate_reply(void)
 {
 	size_t count;
@@ -237,6 +254,7 @@ bool telegram_enqueue_affectionate_reply(void)
 	return (true);
 }
 
+/** @brief Send saved friendly messages and clear them after success. */
 bool telegram_send_pending_reply(void)
 {
 	String text;
@@ -270,6 +288,11 @@ bool telegram_send_pending_reply(void)
 	return (true);
 }
 
+/**
+ * @brief Fetch Telegram updates and handle messages from the allowed chat.
+ *
+ * The first check can discard old updates so they do not surprise the user.
+ */
 bool telegram_poll_updates(bool discard_pending)
 {
 	String response;
@@ -348,11 +371,32 @@ bool telegram_poll_updates(bool discard_pending)
 			}
 			if (text == "/reboot")
 			{
+				// Remember this command first so reboot does not repeat it.
 				settings_set_last_telegram_update_id(next_offset);
 				telegram_send_status("Rebooting.");
 				delay(250);
 				ESP.restart();
 				return (true);
+			}
+			if (text == "/demo")
+			{
+				if (!ota_request_demo())
+				{
+					diagnostics_log(diagnostic_error, "telegram",
+						"Could not prepare demo mode");
+					next_offset = update_id;
+					break;
+				}
+				settings_set_last_telegram_update_id(next_offset);
+				if (settings_last_telegram_update_id() != next_offset)
+				{
+					ota_demo_finished();
+					diagnostics_log(diagnostic_error, "telegram",
+						"Could not save demo command offset");
+					return (false);
+				}
+				demo_requested.store(true);
+				break;
 			}
 			if (text == "/ota")
 			{
@@ -397,6 +441,7 @@ bool telegram_poll_updates(bool discard_pending)
 	return (true);
 }
 
+/** @brief Send the latest lamp, time, and Wi-Fi status to the chat. */
 bool telegram_send_device_status(void)
 {
 	t_telegram_device_state state;
@@ -406,7 +451,6 @@ bool telegram_send_device_status(void)
 	char number[32];
 	String text;
 	const char *light;
-	int battery_raw;
 
 	if (device_state_queue == nullptr ||
 		xQueuePeek(device_state_queue, &state, 0) != pdTRUE)
@@ -436,14 +480,6 @@ bool telegram_send_device_status(void)
 	}
 	else
 		text += "disconnected\nWi-Fi signal: unavailable";
-	text += "\nBattery: ";
-	if (battery_get_raw(&battery_raw))
-	{
-		snprintf(number, sizeof(number), "%d (raw 12-bit ADC)", battery_raw);
-		text += number;
-	}
-	else
-		text += "unavailable";
 	light = "off";
 	if (state.animation_active)
 		light = "running the animation";
@@ -464,6 +500,7 @@ bool telegram_send_device_status(void)
 	return (telegram_send_status(text.c_str()));
 }
 
+/** @brief Make a secure Telegram request and check its reply for success. */
 bool telegram_make_request(
 	const String &method, const String &body, String *response)
 {
@@ -516,6 +553,7 @@ bool telegram_make_request(
 	return (!error && document["ok"].as<bool>());
 }
 
+/** @brief Escape text so it can safely travel in a web request. */
 String telegram_encode_url(const String &value)
 {
 	String encoded;
@@ -544,6 +582,7 @@ String telegram_encode_url(const String &value)
 }
 } // namespace
 
+/** @brief Make the message queues and start the Telegram worker. */
 bool telegram_begin(void)
 {
 	BaseType_t created;
@@ -556,9 +595,10 @@ bool telegram_begin(void)
 	ota_queue = xQueueCreate(8, sizeof(uint8_t));
 	device_state_queue = xQueueCreate(1, sizeof(t_telegram_device_state));
 	worker_mutex = xSemaphoreCreateMutex();
+	demo_resume = xSemaphoreCreateBinary();
 	if (incoming_queue == nullptr || reply_queue == nullptr ||
 		ota_queue == nullptr || device_state_queue == nullptr ||
-		worker_mutex == nullptr)
+		worker_mutex == nullptr || demo_resume == nullptr)
 	{
 		if (incoming_queue != nullptr)
 		{
@@ -585,6 +625,11 @@ bool telegram_begin(void)
 			vSemaphoreDelete(worker_mutex);
 			worker_mutex = nullptr;
 		}
+		if (demo_resume != nullptr)
+		{
+			vSemaphoreDelete(demo_resume);
+			demo_resume = nullptr;
+		}
 		diagnostics_log(diagnostic_error,
 			"telegram",
 			"Could not create Telegram event queues");
@@ -594,6 +639,7 @@ bool telegram_begin(void)
 	last_poll_at = millis() - lamp_config::telegram_poll_interval_ms;
 	poll_attempted = false;
 	now = esp_rtc_get_time_us();
+	// Keep the next poll time across deep sleep instead of polling on wake.
 	if (power_deep_sleep_wakeup() && next_poll_us != 0)
 	{
 		remaining_ms = 0;
@@ -622,6 +668,8 @@ bool telegram_begin(void)
 		device_state_queue = nullptr;
 		vSemaphoreDelete(worker_mutex);
 		worker_mutex = nullptr;
+		vSemaphoreDelete(demo_resume);
+		demo_resume = nullptr;
 		diagnostics_log(
 			diagnostic_error, "telegram", "Could not start Telegram worker");
 		return (false);
@@ -629,6 +677,7 @@ bool telegram_begin(void)
 	return (true);
 }
 
+/** @brief Share the lamp and network state with the Telegram worker. */
 void telegram_update(bool network_ready)
 {
 	t_telegram_device_state state;
@@ -645,6 +694,27 @@ void telegram_update(bool network_ready)
 	wifi_ready = network_ready;
 }
 
+bool telegram_demo_requested(void)
+{
+	return (demo_requested.load());
+}
+
+bool telegram_demo_worker_idle(void)
+{
+	if (worker_mutex == nullptr || xSemaphoreTake(worker_mutex, 0) != pdTRUE)
+		return (false);
+	xSemaphoreGive(worker_mutex);
+	return (true);
+}
+
+void telegram_demo_finished(void)
+{
+	demo_requested.store(false);
+	if (demo_resume != nullptr)
+		xSemaphoreGive(demo_resume);
+}
+
+/** @brief Clear incoming message events and say whether any were waiting. */
 bool telegram_take_incoming_message(void)
 {
 	bool received_message;
@@ -660,6 +730,7 @@ bool telegram_take_incoming_message(void)
 	return (received_message);
 }
 
+/** @brief Queue a request to send a friendly message. */
 bool telegram_send_affectionate_message(void)
 {
 	uint8_t request;
@@ -675,6 +746,7 @@ bool telegram_send_affectionate_message(void)
 	return (true);
 }
 
+/** @brief Queue a reply saying that the message animation was noticed. */
 bool telegram_send_animation_acknowledgement(void)
 {
 	uint8_t request;
@@ -691,6 +763,7 @@ bool telegram_send_animation_acknowledgement(void)
 	return (true);
 }
 
+/** @brief Clear update requests and say whether any were waiting. */
 bool telegram_take_ota_request(void)
 {
 	uint8_t request;
@@ -703,6 +776,7 @@ bool telegram_take_ota_request(void)
 	return (received);
 }
 
+/** @brief Send text to the configured Telegram chat. */
 bool telegram_send_status(const char *text)
 {
 	String body;
@@ -719,6 +793,10 @@ bool telegram_send_status(const char *text)
 	return (true);
 }
 
+/**
+ * @brief Check for pending work and lock the worker before sleep.
+ * @return True with the worker locked; call telegram_cancel_sleep on return.
+ */
 bool telegram_prepare_sleep(bool require_poll)
 {
 	if (worker_mutex == nullptr ||
@@ -743,12 +821,14 @@ bool telegram_prepare_sleep(bool require_poll)
 	return (true);
 }
 
+/** @brief Unlock the Telegram worker after sleep is cancelled or ends. */
 void telegram_cancel_sleep(void)
 {
 	if (worker_mutex != nullptr)
 		xSemaphoreGive(worker_mutex);
 }
 
+/** @brief Return how long to sleep before the next Telegram check. */
 uint64_t telegram_sleep_interval_us(void)
 {
 	uint64_t now;
@@ -757,12 +837,14 @@ uint64_t telegram_sleep_interval_us(void)
 		return (static_cast<uint64_t>(
 			lamp_config::telegram_poll_interval_ms) * 1000);
 	now = esp_rtc_get_time_us();
+	// If a check is overdue, sleep for a full interval instead of retrying fast.
 	if (now >= next_poll_us)
 		return (static_cast<uint64_t>(
 			lamp_config::telegram_poll_interval_ms) * 1000);
 	return (next_poll_us - now);
 }
 
+/** @brief Say whether a message or due check needs the network. */
 bool telegram_network_needed(void)
 {
 	if (!settings_pending_reply().isEmpty() ||

@@ -1,3 +1,7 @@
+/**
+ * @file
+ * @brief Accepts a firmware update or asks the bootloader to undo it.
+ */
 #include "firmware.h"
 #include <esp_ota_ops.h>
 #include <esp_system.h>
@@ -8,6 +12,7 @@
 #error "The selected ESP32 bootloader build must enable app rollback."
 #endif
 
+/** @brief Confirm a new update only after the local startup checks pass. */
 void firmware_health_validate(bool local_initialization_succeeded)
 {
 	const esp_partition_t *running_partition;

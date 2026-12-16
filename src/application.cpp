@@ -1,5 +1,16 @@
+/**
+ * @file
+ * @brief Connects the lamp, touch, network, and sleep parts together.
+ */
 #include "firmware.h"
 
+static bool g_demo_wifi_stopped = false;
+static bool g_demo_cancelled = false;
+static bool g_demo_touch_consumed = false;
+static uint32_t g_demo_retry_at = 0;
+static bool g_demo_retry_waiting = false;
+
+/** @brief Start the lamp parts and restore the saved light mode. */
 bool application_begin(void)
 {
 	bool lamp_ready;
@@ -11,7 +22,6 @@ bool application_begin(void)
 	bool initialized;
 
 	lamp_ready = lamp_begin();
-	battery_begin();
 	animation_begin();
 	stored_mode = settings_lamp_mode();
 	initial_mode = lamp_mode_off;
@@ -19,6 +29,7 @@ bool application_begin(void)
 		initial_mode = static_cast<t_lamp_mode>(stored_mode);
 	lamp_set_mode(initial_mode);
 	touch_ready = touch_begin();
+	// Finish the wake touch before network startup can slow down its reading.
 	if (touch_ready)
 		touch_capture_wake();
 	wifi_ready = wifi_begin();
@@ -34,6 +45,7 @@ bool application_begin(void)
 	return (initialized);
 }
 
+/** @brief Choose what to do with a short, long, or setup touch. */
 static void application_handle_touch(t_touch_event event)
 {
 	static const char *mode_names[] = {"off", "warm", "cold", "mixed"};
@@ -78,6 +90,7 @@ static void application_handle_touch(t_touch_event event)
 		mode_names[next_mode]);
 }
 
+/** @brief Show the animation if there is one, or the normal lamp mode. */
 static void application_apply_lamp_state(void)
 {
 	uint8_t warm;
@@ -89,18 +102,81 @@ static void application_apply_lamp_state(void)
 		lamp_set_mode(lamp_get_mode());
 }
 
+static void application_update_demo(t_touch_event event)
+{
+	if (touch_is_pressed() || event != touch_event_none)
+	{
+		if (!g_demo_cancelled)
+			diagnostics_log(diagnostic_info, "application", "Demo stopped");
+		g_demo_cancelled = true;
+		g_demo_touch_consumed = true;
+		if (animation_demo_is_active())
+			animation_cancel();
+	}
+	if (!g_demo_wifi_stopped &&
+		(!g_demo_retry_waiting ||
+			static_cast<int32_t>(millis() - g_demo_retry_at) >= 0))
+	{
+		telegram_update(false);
+		if (wifi_stop_for_demo())
+		{
+			g_demo_wifi_stopped = true;
+			g_demo_retry_waiting = false;
+			power_idle_frequency();
+		}
+		else
+		{
+			g_demo_retry_at = millis() + 1000;
+			g_demo_retry_waiting = true;
+		}
+	}
+	if (!g_demo_wifi_stopped || !telegram_demo_worker_idle() ||
+		!ota_demo_worker_idle())
+		return;
+	if (g_demo_cancelled)
+	{
+		ota_demo_finished();
+		telegram_demo_finished();
+		g_demo_wifi_stopped = false;
+		g_demo_cancelled = false;
+		g_demo_retry_waiting = false;
+		return;
+	}
+	if (!animation_demo_is_active())
+	{
+		animation_start_demo();
+		diagnostics_log(diagnostic_info, "application", "Demo started offline");
+	}
+}
+
+/** @brief Give each part of the lamp a turn, then check for sleep. */
 void application_loop(void)
 {
 	t_touch_event event;
 	bool network_ready;
 
 	animation_update();
-	wifi_update();
 	event = touch_poll();
+	if (telegram_demo_requested())
+	{
+		application_update_demo(event);
+		application_apply_lamp_state();
+		delay(10);
+		return;
+	}
+	if (g_demo_touch_consumed)
+	{
+		if (!touch_is_pressed())
+			g_demo_touch_consumed = false;
+		event = touch_event_none;
+	}
+	wifi_update();
 	if (event != touch_event_none)
 		application_handle_touch(event);
 	network_ready = wifi_is_connected() && wifi_time_is_synchronized();
 	telegram_update(network_ready);
+	if (telegram_demo_requested())
+		return;
 	if (telegram_take_incoming_message())
 	{
 		animation_start();

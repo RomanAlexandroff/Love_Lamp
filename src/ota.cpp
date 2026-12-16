@@ -1,14 +1,20 @@
+/**
+ * @file
+ * @brief Checks firmware updates before installing them.
+ */
 #include "firmware.h"
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <Update.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <atomic>
 #include <ctype.h>
 #include <esp_rtc_time.h>
 #include <esp_sleep.h>
 #include <mbedtls/sha256.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 #include "config.h"
 
@@ -16,10 +22,13 @@ namespace
 {
 RTC_DATA_ATTR uint64_t next_check_us = 0;
 RTC_DATA_ATTR bool dark_sleep_request_pending = false;
-volatile bool task_running = false;
+std::atomic<bool> task_running(false);
+std::atomic<bool> demo_requested(false);
+SemaphoreHandle_t demo_mutex = nullptr;
 bool request_pending = false;
 bool worker_requested = false;
 
+/** @brief Split a version like 1.2.3 into three numbers. */
 bool ota_parse_version(const char *version, uint32_t parts[3])
 {
 	unsigned int major;
@@ -41,6 +50,7 @@ bool ota_parse_version(const char *version, uint32_t parts[3])
 	return (true);
 }
 
+/** @brief Turn the downloaded file's checksum into readable hex text. */
 void ota_digest_to_hex(const uint8_t digest[32], char output[65])
 {
 	size_t i;
@@ -52,6 +62,7 @@ void ota_digest_to_hex(const uint8_t digest[32], char output[65])
 	output[64] = '\0';
 }
 
+/** @brief Set timeouts and trusted certificates for a secure connection. */
 void ota_configure_tls(WiFiClientSecure *client)
 {
 	client->setTimeout(10'000);
@@ -59,6 +70,7 @@ void ota_configure_tls(WiFiClientSecure *client)
 	client->useBuiltinCACertBundle();
 }
 
+/** @brief Check that a checksum has 64 hexadecimal characters. */
 bool ota_is_sha256(const char *value)
 {
 	size_t i;
@@ -81,6 +93,7 @@ bool ota_is_sha256(const char *value)
 	return (true);
 }
 
+/** @brief Compare a version from the update list with this firmware. */
 bool ota_is_newer_version(const char *candidate)
 {
 	uint32_t candidate_parts[3];
@@ -105,6 +118,7 @@ bool ota_is_newer_version(const char *candidate)
 	return (false);
 }
 
+/** @brief Compare two checksums without caring about letter case. */
 bool ota_digest_matches(const char *expected, const char *actual)
 {
 	size_t i;
@@ -120,6 +134,11 @@ bool ota_digest_matches(const char *expected, const char *actual)
 	return (true);
 }
 
+/**
+ * @brief Download an update into the spare slot and check its size and hash.
+ *
+ * A good download is finished and the lamp restarts into the new firmware.
+ */
 bool ota_install_firmware(
 	const char *url, uint32_t expected_size, const char *expected_sha256)
 {
@@ -194,7 +213,8 @@ bool ota_install_firmware(
 	success = mbedtls_sha256_starts(&sha, 0) == 0;
 	downloaded = 0;
 	stream = http.getStreamPtr();
-	while (success && downloaded < expected_size)
+	// Write each piece to the spare slot and add it to the checksum.
+	while (success && !demo_requested.load() && downloaded < expected_size)
 	{
 		available = stream->available();
 		if (available == 0)
@@ -224,7 +244,8 @@ bool ota_install_firmware(
 		downloaded += static_cast<uint32_t>(bytes_read);
 	}
 
-	if (success && downloaded == expected_size &&
+	// Do not finish the update unless its size and checksum both match.
+	if (success && !demo_requested.load() && downloaded == expected_size &&
 		mbedtls_sha256_finish(&sha, digest) == 0)
 	{
 		ota_digest_to_hex(digest, digest_hex);
@@ -240,13 +261,27 @@ bool ota_install_firmware(
 	if (!success)
 	{
 		Update.abort();
+		if (demo_requested.load())
+		{
+			diagnostics_log(diagnostic_info, "ota",
+				"Firmware download interrupted for demo");
+			return (false);
+		}
 		diagnostics_log(diagnostic_error,
 			"ota",
 			"Firmware size or SHA-256 verification failed");
 		return (false);
 	}
+	xSemaphoreTake(demo_mutex, portMAX_DELAY);
+	if (demo_requested.load())
+	{
+		xSemaphoreGive(demo_mutex);
+		Update.abort();
+		return (false);
+	}
 	if (!Update.end(true) || !Update.isFinished())
 	{
+		xSemaphoreGive(demo_mutex);
 		Update.abort();
 		diagnostics_log(
 			diagnostic_error, "ota", "Firmware could not be finalized");
@@ -258,9 +293,11 @@ bool ota_install_firmware(
 	telegram_send_status("OTA firmware verified and installed; rebooting.");
 	delay(250);
 	ESP.restart();
+	xSemaphoreGive(demo_mutex);
 	return (true);
 }
 
+/** @brief Read the update list and install a valid newer version if found. */
 bool ota_check_manifest_and_install(bool requested)
 {
 	WiFiClientSecure client;
@@ -344,23 +381,37 @@ bool ota_check_manifest_and_install(bool requested)
 	return (ota_install_firmware(url, size, checksum));
 }
 
+/** @brief Run the update check away from the main lamp loop. */
 void ota_worker(void *context)
 {
 	bool requested;
 
 	(void)context;
 	requested = worker_requested;
-	if (requested)
+	if (requested && !demo_requested.load())
 		telegram_send_status("Starting OTA update check.");
-	if (!ota_check_manifest_and_install(requested))
+	if (!demo_requested.load() && !ota_check_manifest_and_install(requested) &&
+		!demo_requested.load())
 		telegram_send_status("OTA check or installation failed; see Serial log.");
-	task_running = false;
+	if (demo_requested.load())
+	{
+		if (requested)
+			request_pending = true;
+		else
+			next_check_us = 0;
+	}
+	task_running.store(false);
 	vTaskDelete(nullptr);
 }
 } // namespace
 
+/** @brief Restore update timing and any request saved during dark sleep. */
 void ota_begin(void)
 {
+	demo_mutex = xSemaphoreCreateMutex();
+	if (demo_mutex == nullptr)
+		diagnostics_log(diagnostic_error, "ota", "Could not create demo lock");
+	demo_requested.store(false);
 	if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER &&
 		esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TOUCHPAD)
 	{
@@ -372,18 +423,21 @@ void ota_begin(void)
 	dark_sleep_request_pending = false;
 }
 
+/** @brief Ask for an update check as soon as the lamp is ready. */
 void ota_request(void)
 {
 	request_pending = true;
 }
 
+/** @brief Start a due update check when the network and lamp are ready. */
 void ota_update(bool network_ready, bool application_busy)
 {
 	BaseType_t created;
 	bool requested;
 	uint64_t now;
 
-	if (!network_ready || application_busy || task_running)
+	if (!network_ready || application_busy || task_running.load() ||
+		demo_requested.load() || demo_mutex == nullptr)
 	{
 		return;
 	}
@@ -396,14 +450,14 @@ void ota_update(bool network_ready, bool application_busy)
 
 	next_check_us = now +
 		static_cast<uint64_t>(lamp_config::ota_check_interval_ms) * 1000;
-	task_running = true;
+	task_running.store(true);
 	requested = request_pending;
 	request_pending = false;
 	worker_requested = requested;
 	created = xTaskCreate(ota_worker, "ota", 16'384, nullptr, 1, nullptr);
 	if (created != pdPASS)
 	{
-		task_running = false;
+		task_running.store(false);
 		next_check_us = now +
 			static_cast<uint64_t>(lamp_config::ota_initial_delay_ms) * 1000;
 		request_pending = requested;
@@ -411,21 +465,45 @@ void ota_update(bool network_ready, bool application_busy)
 	}
 }
 
+/** @brief Say whether normal sleep is safe for the update worker. */
 bool ota_sleep_ready(void)
 {
-	return (!task_running && !request_pending);
+	return (!task_running.load() && !request_pending);
 }
 
+/** @brief Say whether dark-phase sleep is safe for the update worker. */
 bool ota_dark_sleep_ready(void)
 {
-	return (!task_running);
+	return (!task_running.load());
 }
 
+bool ota_request_demo(void)
+{
+	if (demo_mutex == nullptr)
+		return (false);
+	xSemaphoreTake(demo_mutex, portMAX_DELAY);
+	demo_requested.store(true);
+	xSemaphoreGive(demo_mutex);
+	return (true);
+}
+
+bool ota_demo_worker_idle(void)
+{
+	return (!task_running.load());
+}
+
+void ota_demo_finished(void)
+{
+	demo_requested.store(false);
+}
+
+/** @brief Save a waiting update request across dark-phase deep sleep. */
 void ota_prepare_dark_sleep(void)
 {
 	dark_sleep_request_pending = request_pending;
 }
 
+/** @brief Say whether an update check needs the network. */
 bool ota_network_needed(void)
 {
 	return (request_pending || esp_rtc_get_time_us() >= next_check_us);

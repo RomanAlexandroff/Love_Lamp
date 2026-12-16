@@ -1,3 +1,7 @@
+/**
+ * @file
+ * @brief Reads the touch pad and turns touches into lamp actions.
+ */
 #include "firmware.h"
 
 #include <esp32-hal-touch-ng.h>
@@ -21,6 +25,7 @@ static bool g_touch_active_observed = false;
 static bool g_touch_read_failed = false;
 static t_touch_event g_touch_wake_event = touch_event_none;
 
+/** @brief Read the smoothed touch value; report a failed read once. */
 static bool touch_read(uint32_t *value)
 {
 	bool already_failed;
@@ -39,6 +44,7 @@ static bool touch_read(uint32_t *value)
 	return (true);
 }
 
+/** @brief Start the touch sensor and check that its pin works. */
 static bool touch_driver_begin(void)
 {
 	int pad_number;
@@ -62,6 +68,7 @@ static bool touch_driver_begin(void)
 	return (true);
 }
 
+/** @brief Find how far a reading must rise to count as a touch. */
 static uint32_t touch_threshold(void)
 {
 	uint32_t threshold;
@@ -77,11 +84,13 @@ static uint32_t touch_threshold(void)
 	return (threshold);
 }
 
+/** @brief Check a reading against the saved untouched level. */
 static bool touch_is_active(uint32_t value)
 {
 	return (value > g_touch_baseline + touch_threshold());
 }
 
+/** @brief Start tracking a touch that woke the lamp. */
 static void touch_begin_wake(uint32_t value)
 {
 	g_touch_pressed = true;
@@ -100,6 +109,7 @@ static void touch_begin_wake(uint32_t value)
 			static_cast<unsigned long>(touch_threshold()));
 }
 
+/** @brief Start touch sensing and load or measure the untouched level. */
 bool touch_begin(void)
 {
 	uint64_t total;
@@ -120,12 +130,14 @@ bool touch_begin(void)
 		g_touch_initialized = true;
 		if (wakeup == ESP_SLEEP_WAKEUP_TOUCHPAD)
 		{
+			// The finger may already be gone, but the wake was still a touch.
 			if (!touch_read(&value))
 				return (false);
 			touch_begin_wake(value);
 		}
 		return (true);
 	}
+	// Measure the untouched pad once; later starts use the saved baseline.
 	total = 0;
 	for (i = 0; i < lamp_config::touch_baseline_samples; ++i)
 	{
@@ -158,6 +170,11 @@ bool touch_begin(void)
 	return (true);
 }
 
+/**
+ * @brief Read the pad and report a short, long, or setup touch.
+ *
+ * A release must stay quiet for a little while to avoid false releases.
+ */
 t_touch_event touch_poll(void)
 {
 	uint32_t value;
@@ -239,6 +256,7 @@ t_touch_event touch_poll(void)
 		g_touch_release_pending = true;
 		return (touch_event_none);
 	}
+	// Wait for a steady release so a noisy reading does not end the touch.
 	if (millis() - g_touch_release_started_at <
 		lamp_config::touch_release_debounce_ms)
 		return (touch_event_none);
@@ -249,6 +267,7 @@ t_touch_event touch_poll(void)
 	g_touch_released_at = g_touch_release_started_at;
 	if (g_touch_provisioning_reported)
 		return (touch_event_none);
+	// A gap in readings is not proof that the finger was still down.
 	observed_duration = 0;
 	if (g_touch_active_observed)
 		observed_duration = g_touch_last_active_at - g_touch_pressed_at;
@@ -271,16 +290,19 @@ t_touch_event touch_poll(void)
 	return (touch_event_short);
 }
 
+/** @brief Say whether a touch is still being tracked. */
 bool touch_is_pressed(void)
 {
 	return (g_touch_pressed);
 }
 
+/** @brief Return the current touch sensitivity as a percentage. */
 uint32_t touch_get_sensitivity(void)
 {
 	return (g_touch_sensitivity);
 }
 
+/** @brief Change touch sensitivity in memory if it is in range. */
 bool touch_set_sensitivity(uint32_t sensitivity)
 {
 	if (sensitivity < lamp_config::touch_sensitivity_min ||
@@ -290,11 +312,13 @@ bool touch_set_sensitivity(uint32_t sensitivity)
 	return (true);
 }
 
+/** @brief Set the long-touch time in milliseconds. */
 void touch_set_long_duration(uint32_t duration)
 {
 	g_touch_long_duration = duration;
 }
 
+/** @brief Ask the touch sensor to wake the lamp when it is touched. */
 bool touch_prepare_sleep(void)
 {
 	uint32_t value;
@@ -313,6 +337,7 @@ bool touch_prepare_sleep(void)
 	return (true);
 }
 
+/** @brief Turn off the touch wake source after a sleep attempt. */
 void touch_cancel_sleep(void)
 {
 	esp_err_t result;
@@ -325,6 +350,7 @@ void touch_cancel_sleep(void)
 			esp_err_to_name(result));
 }
 
+/** @brief Start tracking a touch that ended light sleep. */
 void touch_resume_light_sleep(void)
 {
 	uint32_t value;
@@ -336,6 +362,11 @@ void touch_resume_light_sleep(void)
 	touch_begin_wake(value);
 }
 
+/**
+ * @brief Track a wake touch before slow startup or network work begins.
+ *
+ * Keep the resulting event for the main loop to handle.
+ */
 void touch_capture_wake(void)
 {
 	uint32_t started_at;

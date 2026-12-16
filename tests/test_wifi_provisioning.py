@@ -31,7 +31,11 @@ class WifiProvisioningTests(unittest.TestCase):
     def test_manual_portal_lifecycle(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
-            (path / "hal").mkdir()
+            (path / "lwip" / "apps").mkdir(parents=True)
+            (path / "lwip" / "apps" / "sntp.h").write_text(
+                "#pragma once\nbool sntp_enabled();\nvoid sntp_stop();\n"
+            )
+            (path / "lwip" / "tcpip.h").write_text("#pragma once\n")
             for name in ("wifi.cpp", "config.h", "firmware.h"):
                 (path / name).write_text((ROOT / "src" / name).read_text())
             (path / "Arduino.h").write_text("""
@@ -54,10 +58,6 @@ void configTime(int, int, const char *, const char *);
 struct FakeEsp { void restart(); };
 extern FakeEsp ESP;
 constexpr uint8_t D0 = 1, D1 = 2, D4 = 5;
-""")
-            (path / "hal" / "adc_types.h").write_text("""
-#pragma once
-enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
 """)
             (path / "WiFi.h").write_text("""
 #pragma once
@@ -145,6 +145,9 @@ public:
 #include "wifi.cpp"
 
 FakeWiFi WiFi;
+int sntp_stops = 0;
+bool sntp_enabled() { return true; }
+void sntp_stop() { sntp_stops++; }
 bool dns_ok = true;
 bool dns_running = false;
 FakeEsp ESP;
@@ -478,6 +481,14 @@ int main()
     now++;
     wifi_update();
     assert(WiFi.associations == associations + 1);
+    dns_ok = true;
+    assert(wifi_start_provisioning());
+    portal_server.handlers["/animation-preview"]();
+    assert(preview_active && dns_running && portal_server.running);
+    assert(wifi_stop_for_demo());
+    assert(!wifi_provisioning_is_active() && !preview_active);
+    assert(!dns_running && !portal_server.running);
+    assert(WiFi.current_mode == WIFI_OFF && sntp_stops == 1);
 }
 """)
             subprocess.run(
@@ -517,9 +528,14 @@ int main()
                 "zároveň pošle Romanovi vzkaz, že na něj myslíš =)\n"
                 "Dotknout se tlačítka můžeš i během tmavé pauzy. Pokud "
                 "lampička hned nezareaguje, zkus dotyk zopakovat. Po "
-                "zastavení animace lampička se se vždycky vrátí do původního "
+                "zastavení animace lampička se vždycky vrátí do původního "
                 "stavu: pokud předtím svítila studeným světlem, bude zase "
                 "svítit studeně; pokud byla vypnutá, zase se vypne.\n\n"
+                "Co je ukázkový režim?\n"
+                "Příkaz /demo v Telegramu spustí vybranou animaci bez "
+                "plánovaných přestávek. Během ukázky je Wi-Fi vypnutá. "
+                "Dotyk ukázku zastaví a obnoví předchozí stav lampičky. "
+                "Po restartu se ukázka znovu nespustí.\n\n"
                 "Jak otevřu Nastavení?\n"
                 "Dotkni se dotykového tlačítka a podrž ho dokud lampička "
                 "dvakrát rychle studeně neblikne. V telefonu se pak připoj "

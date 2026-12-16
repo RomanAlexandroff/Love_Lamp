@@ -1,3 +1,7 @@
+/**
+ * @file
+ * @brief Controls the warm and cold lights and their brightness.
+ */
 #include "firmware.h"
 #include <driver/ledc.h>
 #include <driver/rtc_io.h>
@@ -11,12 +15,14 @@ static uint16_t g_cold_level = 256;
 RTC_DATA_ATTR static bool g_lit_sleep_held = false;
 static bool g_lit_sleep_wakeup = false;
 
+/** @brief Set one light channel, where 0 is off and 255 is fully on. */
 static bool lamp_write_channel(ledc_channel_t channel, uint8_t level)
 {
 	uint32_t duty;
 	esp_err_t result;
 
 	duty = level;
+	// With 8-bit PWM, duty 256 keeps the light fully on.
 	if (level == 255)
 		duty = 256;
 	result = ledc_set_duty(LEDC_LOW_SPEED_MODE, channel, duty);
@@ -31,6 +37,7 @@ static bool lamp_write_channel(ledc_channel_t channel, uint8_t level)
 	return (true);
 }
 
+/** @brief Scale both light levels by the saved brightness and show them. */
 static bool lamp_write_levels(uint8_t warm, uint8_t cold)
 {
 	bool success;
@@ -61,6 +68,7 @@ static bool lamp_write_levels(uint8_t warm, uint8_t cold)
 	return (success);
 }
 
+/** @brief Set the light channels for the selected normal mode. */
 static bool lamp_apply_mode(t_lamp_mode mode)
 {
 	g_lamp_mode = mode;
@@ -79,6 +87,7 @@ static bool lamp_apply_mode(t_lamp_mode mode)
 	}
 }
 
+/** @brief Set up both lights and restore their state after lit deep sleep. */
 bool lamp_begin(void)
 {
 	ledc_timer_config_t timer;
@@ -92,6 +101,7 @@ bool lamp_begin(void)
 			esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TOUCHPAD);
 	if (g_lit_sleep_held)
 	{
+		// Return held pins to normal GPIO before setting up PWM again.
 		result =
 			rtc_gpio_deinit(static_cast<gpio_num_t>(lamp_config::warm_led_pin));
 		if (result == ESP_OK)
@@ -149,6 +159,7 @@ bool lamp_begin(void)
 	return (levels_ready && !g_lit_sleep_held);
 }
 
+/** @brief Keep one light pin on or off while the chip is in deep sleep. */
 static bool lamp_hold_pin(uint8_t pin, bool on)
 {
 	gpio_num_t gpio;
@@ -171,6 +182,7 @@ static bool lamp_hold_pin(uint8_t pin, bool on)
 	return (true);
 }
 
+/** @brief Hold the current fully bright light mode during deep sleep. */
 bool lamp_prepare_lit_deep_sleep(void)
 {
 	t_lamp_mode mode;
@@ -191,6 +203,7 @@ bool lamp_prepare_lit_deep_sleep(void)
 	return (true);
 }
 
+/** @brief Keep both lights off during deep sleep. */
 bool lamp_hold_dark_for_sleep(void)
 {
 	rtc_gpio_hold_dis(static_cast<gpio_num_t>(lamp_config::warm_led_pin));
@@ -203,6 +216,7 @@ bool lamp_hold_dark_for_sleep(void)
 	return (false);
 }
 
+/** @brief Release the held light pins after sleep or a failed setup. */
 void lamp_cancel_lit_deep_sleep(void)
 {
 	esp_err_t warm_result;
@@ -220,26 +234,31 @@ void lamp_cancel_lit_deep_sleep(void)
 		g_lit_sleep_held = false;
 }
 
+/** @brief Say whether the lamp woke with its light outputs held during sleep. */
 bool lamp_lit_deep_sleep_wakeup(void)
 {
 	return (g_lit_sleep_wakeup);
 }
 
+/** @brief Change the normal light mode. */
 void lamp_set_mode(t_lamp_mode mode)
 {
 	lamp_apply_mode(mode);
 }
 
+/** @brief Return the current normal light mode. */
 t_lamp_mode lamp_get_mode(void)
 {
 	return (g_lamp_mode);
 }
 
+/** @brief Return the saved brightness as a percentage. */
 uint8_t lamp_get_brightness(void)
 {
 	return (g_brightness);
 }
 
+/** @brief Save a new brightness and use it for later light updates. */
 bool lamp_set_brightness(uint8_t percent)
 {
 	if (!settings_set_brightness(percent))
@@ -248,6 +267,7 @@ bool lamp_set_brightness(uint8_t percent)
 	return (true);
 }
 
+/** @brief Show the warm and cold levels chosen by an animation. */
 void lamp_set_animation_levels(uint8_t warm, uint8_t cold)
 {
 	lamp_write_levels(warm, cold);

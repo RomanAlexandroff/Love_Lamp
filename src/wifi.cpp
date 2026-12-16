@@ -1,7 +1,13 @@
+/**
+ * @file
+ * @brief Connects to Wi-Fi and runs the lamp's setup page.
+ */
 #include "firmware.h"
 
 #include <DNSServer.h>
 #include <WiFi.h>
+#include <lwip/apps/sntp.h>
+#include <lwip/tcpip.h>
 #include <WebServer.h>
 #include <atomic>
 #include <time.h>
@@ -88,6 +94,7 @@ const char portal_style[] =
 	"color:#a12750}"
 	"</style>";
 
+/** @brief Remember connection and setup-client events from Wi-Fi. */
 void wifi_handle_event(arduino_event_id_t event, arduino_event_info_t info)
 {
 	uint8_t reason;
@@ -120,6 +127,7 @@ void wifi_handle_event(arduino_event_id_t event, arduino_event_info_t info)
 	ap_association_established = false;
 }
 
+/** @brief Start connecting to the saved Wi-Fi network. */
 void wifi_start_association(void)
 {
 	String ssid;
@@ -153,6 +161,7 @@ void wifi_start_association(void)
 	WiFi.begin(ssid.c_str(), password.c_str());
 }
 
+/** @brief Record a failed connection and plan the next try. */
 void wifi_handle_association_failure(void)
 {
 	uint8_t failures;
@@ -166,11 +175,13 @@ void wifi_handle_association_failure(void)
 	next_association_attempt_at = millis() + 30'000;
 }
 
+/** @brief Say whether Wi-Fi reported a clear connection failure. */
 bool wifi_association_failure_was_reported(void)
 {
 	return (association_failure_reason != 0);
 }
 
+/** @brief Decide whether an animation wake can leave Wi-Fi off for now. */
 bool wifi_defer_animation_network(void)
 {
 	return (animation_dark_sleep_wakeup() && animation_is_active() &&
@@ -178,6 +189,7 @@ bool wifi_defer_animation_network(void)
 		(!animation_is_illuminated() || !telegram_network_needed()));
 }
 
+/** @brief Start the setup network, DNS helper, and web page. */
 bool wifi_start_provisioning_portal(void)
 {
 	if (portal_active)
@@ -226,6 +238,7 @@ bool wifi_start_provisioning_portal(void)
 	return (true);
 }
 
+/** @brief Close setup and discard temporary previews and touch settings. */
 void wifi_stop_provisioning_portal(void)
 {
 	if (!portal_active)
@@ -246,6 +259,7 @@ void wifi_stop_provisioning_portal(void)
 	diagnostics_log(diagnostic_info, "provisioning", "Setup portal stopped");
 }
 
+/** @brief Show the setup page to a client on the setup network. */
 void wifi_handle_portal_root(void)
 {
 	if (!wifi_portal_request_allowed())
@@ -254,6 +268,7 @@ void wifi_handle_portal_root(void)
 		200, "text/html; charset=utf-8", wifi_provisioning_page(""));
 }
 
+/** @brief Show the user manual to a client on the setup network. */
 void wifi_handle_portal_manual(void)
 {
 	if (!wifi_portal_request_allowed())
@@ -262,6 +277,7 @@ void wifi_handle_portal_manual(void)
 		200, "text/html; charset=utf-8", wifi_manual_page());
 }
 
+/** @brief Reject setup requests that did not arrive through the setup AP. */
 bool wifi_portal_request_allowed(void)
 {
 	if (portal_server.client().localIP() == WiFi.softAPIP())
@@ -272,6 +288,7 @@ bool wifi_portal_request_allowed(void)
 	return (false);
 }
 
+/** @brief Check and save the setup form, then ask the portal to close. */
 void wifi_handle_portal_save(void)
 {
 	String ssid;
@@ -331,6 +348,7 @@ void wifi_handle_portal_save(void)
 	portal_exit_requested_at = millis();
 }
 
+/** @brief Close setup without saving the form. */
 void wifi_handle_portal_cancel(void)
 {
 	if (!wifi_portal_request_allowed())
@@ -342,6 +360,7 @@ void wifi_handle_portal_cancel(void)
 	portal_exit_requested_at = millis();
 }
 
+/** @brief Reply to the setup client, then request a restart. */
 void wifi_handle_portal_reboot(void)
 {
 	if (!wifi_portal_request_allowed())
@@ -353,6 +372,7 @@ void wifi_handle_portal_reboot(void)
 	portal_exit_requested_at = millis();
 }
 
+/** @brief Try a touch sensitivity without saving it. */
 void wifi_handle_touch_preview(void)
 {
 	uint32_t sensitivity;
@@ -371,6 +391,7 @@ void wifi_handle_touch_preview(void)
 		"Použito pro vyzkoušení; uložením ji zachováte.");
 }
 
+/** @brief Start the pattern preview requested from the setup page. */
 void wifi_handle_animation_preview(void)
 {
 	uint32_t animation;
@@ -389,6 +410,7 @@ void wifi_handle_animation_preview(void)
 		"Ukázka se přehrává.");
 }
 
+/** @brief Stop the pattern preview requested from the setup page. */
 void wifi_handle_animation_stop(void)
 {
 	if (!wifi_portal_request_allowed())
@@ -397,6 +419,7 @@ void wifi_handle_animation_stop(void)
 	portal_server.send(200, "text/plain; charset=utf-8", "Ukázka zastavena.");
 }
 
+/** @brief Save the pattern selected on the setup page. */
 void wifi_handle_animation_apply(void)
 {
 	uint32_t animation;
@@ -420,6 +443,7 @@ void wifi_handle_animation_apply(void)
 	portal_server.send(200, "text/plain; charset=utf-8", "Animace uložena.");
 }
 
+/** @brief Read a short string of digits into number, if it is valid. */
 bool wifi_parse_number(const String &value, uint32_t *number)
 {
 	uint32_t parsed;
@@ -438,6 +462,7 @@ bool wifi_parse_number(const String &value, uint32_t *number)
 	return (true);
 }
 
+/** @brief Build the setup page and show a status message if provided. */
 String wifi_provisioning_page(const String &status)
 {
 	String page;
@@ -550,6 +575,7 @@ String wifi_provisioning_page(const String &status)
 	return (page);
 }
 
+/** @brief Build the Czech user manual shown by the setup portal. */
 String wifi_manual_page(void)
 {
 	String page;
@@ -589,6 +615,11 @@ String wifi_manual_page(void)
 			"lampička se vždycky vrátí do původního stavu: pokud předtím "
 			"svítila studeným světlem, bude zase svítit studeně; pokud "
 			"byla vypnutá, zase se vypne.\n\n"
+			"<strong>Co je ukázkový režim?</strong>\n"
+			"Příkaz /demo v Telegramu spustí vybranou animaci bez "
+			"plánovaných přestávek. Během ukázky je Wi-Fi vypnutá. "
+			"Dotyk ukázku zastaví a obnoví předchozí stav lampičky. "
+			"Po restartu se ukázka znovu nespustí.\n\n"
 			"<strong>Jak otevřu Nastavení?</strong>\n"
 			"Dotkni se dotykového tlačítka a podrž ho dokud lampička "
 			"dvakrát rychle studeně neblikne. V telefonu se pak připoj "
@@ -621,6 +652,7 @@ String wifi_manual_page(void)
 	return (page);
 }
 
+/** @brief Build a small page containing a setup result message. */
 String wifi_message_page(const char *message)
 {
 	String page;
@@ -636,6 +668,7 @@ String wifi_message_page(const char *message)
 }
 } // namespace
 
+/** @brief Prepare Wi-Fi and the setup routes, then connect if needed. */
 bool wifi_begin(void)
 {
 	if (!power_network_frequency())
@@ -663,6 +696,7 @@ bool wifi_begin(void)
 	portal_server.on(
 		"/reboot", HTTP_POST, []() { wifi_handle_portal_reboot(); });
 	portal_server.onNotFound([]() { wifi_handle_portal_root(); });
+	// After a held-output wake, wait for network work before reconnecting.
 	light_sleep_network_deferred = lamp_lit_deep_sleep_wakeup() &&
 		!telegram_network_needed() && !ota_network_needed();
 	if (wifi_defer_animation_network() || light_sleep_network_deferred)
@@ -688,6 +722,7 @@ bool wifi_begin(void)
 	return (true);
 }
 
+/** @brief Handle setup requests, connection retries, and clock sync. */
 void wifi_update(void)
 {
 	if (portal_active)
@@ -703,6 +738,7 @@ void wifi_update(void)
 			wifi_stop_provisioning_portal();
 			if (portal_reboot_requested)
 			{
+				// The setup page has had time to answer before restarting.
 				diagnostics_log(
 					diagnostic_info, "provisioning", "Rebooting");
 				ESP.restart();
@@ -785,26 +821,31 @@ void wifi_update(void)
 	}
 }
 
+/** @brief Open the setup portal. */
 bool wifi_start_provisioning(void)
 {
 	return (wifi_start_provisioning_portal());
 }
 
+/** @brief Say whether the lamp is connected to Wi-Fi. */
 bool wifi_is_connected(void)
 {
 	return (WiFi.status() == WL_CONNECTED);
 }
 
+/** @brief Say whether the clock has a usable date for secure requests. */
 bool wifi_time_is_synchronized(void)
 {
 	return (time(nullptr) >= 1'700'000'000);
 }
 
+/** @brief Say whether the setup portal is open. */
 bool wifi_provisioning_is_active(void)
 {
 	return (portal_active);
 }
 
+/** @brief Turn Wi-Fi off before the lamp goes to sleep. */
 bool wifi_stop_for_sleep(void)
 {
 	if (!WiFi.mode(WIFI_OFF))
@@ -818,6 +859,21 @@ bool wifi_stop_for_sleep(void)
 	return (true);
 }
 
+bool wifi_stop_for_demo(void)
+{
+	wifi_stop_provisioning_portal();
+#ifdef CONFIG_LWIP_TCPIP_CORE_LOCKING
+	LOCK_TCPIP_CORE();
+#endif
+	if (sntp_enabled())
+		sntp_stop();
+#ifdef CONFIG_LWIP_TCPIP_CORE_LOCKING
+	UNLOCK_TCPIP_CORE();
+#endif
+	return (wifi_stop_for_sleep());
+}
+
+/** @brief Keep Wi-Fi off after light sleep until network work is due. */
 void wifi_defer_after_light_sleep(void)
 {
 	light_sleep_network_deferred = true;

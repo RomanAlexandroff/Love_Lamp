@@ -1,8 +1,13 @@
+/**
+ * @file
+ * @brief Decides when the lamp can sleep and prepares it to wake.
+ */
 #include "firmware.h"
 #include <esp_sleep.h>
 #include <esp_system.h>
 #include "config.h"
 
+/** @brief Use the faster CPU speed needed for network work. */
 bool power_network_frequency(void)
 {
 	if (!lamp_config::power_manual_frequency_enabled)
@@ -14,6 +19,7 @@ bool power_network_frequency(void)
 	return (false);
 }
 
+/** @brief Request the lower CPU speed used after Wi-Fi stops. */
 void power_idle_frequency(void)
 {
 	if (!lamp_config::power_manual_frequency_enabled)
@@ -23,6 +29,7 @@ void power_idle_frequency(void)
 			"Could not set idle CPU frequency");
 }
 
+/** @brief Keep the lamp dark and sleep after a low-voltage reset. */
 void power_handle_brownout(void)
 {
 	esp_err_t result;
@@ -45,6 +52,7 @@ void power_handle_brownout(void)
 	esp_deep_sleep_start();
 }
 
+/** @brief Say whether a timer or touch woke the lamp from sleep. */
 bool power_deep_sleep_wakeup(void)
 {
 	esp_sleep_wakeup_cause_t cause;
@@ -54,6 +62,11 @@ bool power_deep_sleep_wakeup(void)
 		cause == ESP_SLEEP_WAKEUP_TOUCHPAD);
 }
 
+/**
+ * @brief Sleep when the lamp has no work that must stay awake.
+ *
+ * Keep dimmed lights running in light sleep; use deep sleep where possible.
+ */
 void power_update(void)
 {
 	bool network_ready;
@@ -68,6 +81,7 @@ void power_update(void)
 	dark_remaining = animation_dark_sleep_remaining_ms();
 	dark_sleep = dark_remaining > 0;
 	lit = lamp_get_mode() != lamp_mode_off;
+	// Deep sleep can hold a pin on or off, but dim light needs PWM.
 	light_sleep = lit && lamp_get_brightness() != 100;
 	if (animation_feedback_is_active() || animation_preview_is_active() ||
 		touch_is_pressed() || wifi_provisioning_is_active() ||
@@ -91,6 +105,7 @@ void power_update(void)
 		return;
 	if (!telegram_prepare_sleep(network_ready && !dark_sleep))
 		return;
+	// During an animation's dark pause, wake when that pause should end.
 	if (dark_sleep)
 		result = esp_sleep_enable_timer_wakeup(
 			static_cast<uint64_t>(dark_remaining) * 1000);
@@ -112,6 +127,7 @@ void power_update(void)
 	}
 	if (!wifi_stop_for_sleep())
 	{
+		// Disable touch wake and unlock Telegram if Wi-Fi stays on.
 		touch_cancel_sleep();
 		telegram_cancel_sleep();
 		return;

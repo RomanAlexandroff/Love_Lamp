@@ -11,7 +11,6 @@ class SettingsTests(unittest.TestCase):
     def test_missing_and_saved_optional_strings(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
-            (path / "hal").mkdir()
             for name in ("settings.cpp", "firmware.h", "config.h"):
                 (path / name).write_text((ROOT / "src" / name).read_text())
             (path / "Arduino.h").write_text("""
@@ -27,10 +26,6 @@ public:
 };
 uint32_t esp_random();
 constexpr uint8_t D0 = 1, D1 = 2, D4 = 5;
-""")
-            (path / "hal" / "adc_types.h").write_text("""
-#pragma once
-enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
 """)
             (path / "Preferences.h").write_text("""
 #pragma once

@@ -18,6 +18,7 @@ class LightAnimationTests(unittest.TestCase):
 #include <cstdint>
 class String {};
 void delay(uint32_t);
+uint32_t millis();
 """)
             (path / "test.cpp").write_text("""
 #include <cassert>
@@ -31,12 +32,28 @@ static int starts = 0, flashes = 0, replies = 0, cancellations = 0, acks = 0;
 static int touch_flashes = 0;
 static int startup_stage = 0;
 static bool touch_ok = true;
+static bool demo_request = false, demo_active = false, pressed = false;
+static bool demo_wifi_ok = true, telegram_idle = true, ota_idle = true;
+static int demo_stops = 0, demo_starts = 0, network_updates = 0;
+static uint32_t now = 0;
+static t_touch_event next_event = touch_event_none;
+uint32_t millis() { return now; }
 void diagnostics_log(t_diagnostic_level, const char *, const char *, ...) {}
 bool wifi_start_provisioning() { starts++; return start_ok; }
 void animation_start_provisioning_feedback() { flashes++; }
 bool animation_is_active() { return cycle; }
 bool animation_is_illuminated() { return cycle; }
-void animation_cancel() { cancellations++; cycle = false; }
+void animation_cancel() { cancellations++; cycle = false; demo_active = false; }
+bool animation_demo_is_active() { return demo_active; }
+void animation_start_demo() { demo_active = true; demo_starts++; }
+bool telegram_demo_requested() { return demo_request; }
+bool telegram_demo_worker_idle() { return telegram_idle; }
+bool ota_demo_worker_idle() { return ota_idle; }
+void telegram_demo_finished() { demo_request = false; }
+void ota_demo_finished() {}
+bool wifi_stop_for_demo() { demo_stops++; return demo_wifi_ok; }
+void power_idle_frequency() {}
+bool touch_is_pressed() { return pressed; }
 bool telegram_send_affectionate_message()
 { assert(touch_flashes == replies + 1); replies++; return reply_ok; }
 bool telegram_send_animation_acknowledgement() { acks++; return true; }
@@ -45,7 +62,6 @@ t_lamp_mode lamp_get_mode() { return mode; }
 void lamp_set_mode(t_lamp_mode value) { mode = value; }
 void settings_set_lamp_mode(uint8_t) {}
 bool lamp_begin() { return true; }
-void battery_begin() {}
 void animation_begin() {}
 uint8_t settings_lamp_mode() { return 0; }
 bool touch_begin() { assert(startup_stage == 0); startup_stage = 1; return touch_ok; }
@@ -57,8 +73,9 @@ void ota_begin() {}
 bool animation_get_levels(uint8_t *, uint8_t *) { return false; }
 void lamp_set_animation_levels(uint8_t, uint8_t) {}
 
-void wifi_update() {}
-t_touch_event touch_poll() { return touch_event_none; }
+void wifi_update() { network_updates++; }
+t_touch_event touch_poll()
+{ t_touch_event event = next_event; next_event = touch_event_none; return event; }
 bool wifi_is_connected() { return false; }
 bool wifi_time_is_synchronized() { return false; }
 void telegram_update(bool) {}
@@ -105,6 +122,37 @@ int main()
     assert(touch_flashes == 2);
     application_handle_touch(touch_event_short);
     assert(acks == 1);
+    demo_request = true;
+    demo_wifi_ok = false;
+    application_loop();
+    assert(demo_stops == 1 && !demo_active && network_updates == 0);
+    now = 500;
+    application_loop();
+    assert(demo_stops == 1);
+    demo_wifi_ok = true;
+    telegram_idle = false;
+    now = 1000;
+    application_loop();
+    assert(demo_stops == 2 && !demo_active);
+    telegram_idle = true;
+    ota_idle = false;
+    application_loop();
+    assert(!demo_active);
+    ota_idle = true;
+    application_loop();
+    assert(demo_active && demo_starts == 1 && network_updates == 0);
+    application_loop();
+    assert(demo_active && demo_stops == 2 && network_updates == 0);
+    pressed = true;
+    application_loop();
+    assert(!demo_active && !demo_request && g_demo_touch_consumed);
+    next_event = touch_event_provisioning;
+    application_loop();
+    assert(starts == 6 && g_demo_touch_consumed);
+    pressed = false;
+    next_event = touch_event_long;
+    application_loop();
+    assert(!g_demo_touch_consumed && network_updates == 2 && replies == 2);
 }
 """)
             subprocess.run(
@@ -117,7 +165,6 @@ int main()
     def test_animation_timing_and_lamp_mode_restoration(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
-            (path / "hal").mkdir()
             (path / "driver").mkdir()
             for name in ("animation.cpp", "lamp.cpp", "config.h", "firmware.h"):
                 (path / name).write_text((ROOT / "src" / name).read_text())
@@ -164,10 +211,6 @@ int rtc_gpio_set_direction(gpio_num_t, int);
 int rtc_gpio_set_level(gpio_num_t, int);
 int rtc_gpio_hold_en(gpio_num_t);
 int rtc_gpio_hold_dis(gpio_num_t);
-""")
-            (path / "hal" / "adc_types.h").write_text("""
-#pragma once
-enum adc_channel_t { ADC_CHANNEL_0 = 0, ADC_CHANNEL_5 = 5 };
 """)
             (path / "esp_rtc_time.h").write_text("""
 #pragma once
@@ -526,6 +569,26 @@ int main()
     clock_now = 0;
     animation_begin();
     assert(!animation_is_active() && !stored_active);
+
+    // Demo ignores the message schedule and timeout, but keeps the pattern.
+    wakeup = ESP_SLEEP_WAKEUP_UNDEFINED;
+    now = 0;
+    assert(animation_select(6));
+    animation_start();
+    animation_start_demo();
+    assert(animation_demo_is_active() && !stored_active);
+    now = 180000;
+    animation_update();
+    assert(animation_is_illuminated() && animation_dark_sleep_remaining_ms() == 0);
+    animation_get_levels(&warm, &cold);
+    assert(warm == 35 && cold == 35);
+    now = 12UL * 60UL * 60UL * 1000UL + 1500;
+    animation_update();
+    assert(animation_demo_is_active() && animation_is_illuminated());
+    animation_get_levels(&warm, &cold);
+    assert(warm != 0 || cold != 0);
+    animation_begin();
+    assert(!animation_demo_is_active() && !animation_is_active());
 }
 """)
             subprocess.run(

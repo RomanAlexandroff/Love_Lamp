@@ -1,7 +1,12 @@
+/**
+ * @file
+ * @brief Prints short messages to the Serial monitor.
+ */
 #include "firmware.h"
 #include <stdarg.h>
 #include <stdio.h>
 
+/** @brief Print a message with its level and the part that sent it. */
 void diagnostics_log(
 	t_diagnostic_level level, const char *component, const char *format, ...)
 {
